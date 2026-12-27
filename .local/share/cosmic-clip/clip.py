@@ -985,6 +985,8 @@ class CosmicClipPopup(Gtk.Window):
         self.listbox.set_name("clip-list")
         self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.listbox.set_activate_on_single_click(False)
+        self.listbox.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.listbox.connect("button-press-event", self._on_list_button_press)
         self.listbox.connect("row-selected", self._on_row_selected)
         self.listbox.connect("row-activated", lambda *_: self._copy_selected())
         self.list_scroll.add(self.listbox)
@@ -1097,6 +1099,9 @@ class CosmicClipPopup(Gtk.Window):
     def _on_backdrop_click(self, widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
         if not self._use_layer_shell:
             return False
+        # Child widgets (like ScrolledWindow/ListBox) have their own GdkWindow with local coords
+        if event.window != self.get_window():
+            return False
         alloc = self.card.get_allocation()
         inside = (
             alloc.x <= event.x <= alloc.x + alloc.width
@@ -1106,6 +1111,25 @@ class CosmicClipPopup(Gtk.Window):
             self.quit_cleanly()
             return True
         return False
+
+    def _on_list_button_press(self, lb: Gtk.ListBox, event: Gdk.EventButton) -> bool:
+        if event.button != 1:
+            return False
+        row = lb.get_row_at_y(int(event.y))
+        if row is None:
+            return False
+        idx = row.get_index()
+        if not (0 <= idx < len(self.filtered_items)):
+            return False
+        lb.select_row(row)
+        self._show_preview(self.filtered_items[idx])
+        if event.type == Gdk.EventType._2BUTTON_PRESS:
+            state = event.state
+            ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+            mode = "none" if ctrl else ("terminal" if shift else "normal")
+            self._copy_item(self.filtered_items[idx], paste_mode=mode)
+        return True
 
     # -----------------------------------------------------------------------
     # Background Full-Text & Image Decoders
