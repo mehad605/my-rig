@@ -22,7 +22,7 @@ wl-copy -- "$TEXT" </dev/null >/dev/null 2>&1
 
 # Return immediately so Handy hides its overlay, then inject Ctrl+V via ydotool
 setsid -f bash -c '
-  sleep 0.18
+  sleep 0.12
   out="$(ydotool key -d 20 29:1 47:1 47:0 29:0 2>&1)"
   rc=$?
   printf "%s len=%d rc=%d out=%s\n" "$(date -Iseconds)" "$1" "$rc" "$out" >> /tmp/handy-paste.log 2>/dev/null || true

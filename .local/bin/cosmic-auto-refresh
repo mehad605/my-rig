@@ -276,6 +276,7 @@ def main() -> int:
         else:
             print(f"'{ssid}' is already in home (60 Hz) Wi-Fi list.")
         evaluate_and_apply(verbose=True)
+        subprocess.run([str(Path.home() / ".local/bin/handy-power-sync")], check=False)
         return 0
 
     if args.add_home:
@@ -285,6 +286,7 @@ def main() -> int:
             save_cfg(cfg)
         print("Low-power (60 Hz) Wi-Fi list:", ssids)
         evaluate_and_apply(verbose=True)
+        subprocess.run([str(Path.home() / ".local/bin/handy-power-sync")], check=False)
         return 0
 
     if args.remove_home:
@@ -294,6 +296,7 @@ def main() -> int:
             save_cfg(cfg)
         print("Low-power (60 Hz) Wi-Fi list:", ssids)
         evaluate_and_apply(verbose=True)
+        subprocess.run([str(Path.home() / ".local/bin/handy-power-sync")], check=False)
         return 0
 
     if args.force:

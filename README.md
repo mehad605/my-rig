@@ -173,9 +173,10 @@ rec-shrink video.mp4             # General high-efficiency HEVC shrink (CQP 26)
 ## 4. Voice-to-Text (`Ctrl + Space`), Clipboard, Screenshots & Terminal UX
 
 - **System-Wide Voice Dictation (`Ctrl + Space` — Handy):**
-  - Press **`Ctrl + Space`** anywhere (Brave, T3 Code, Obsidian, Discord, VS Code) to start recording with a native Wayland `gtk-layer-shell` **live streaming bottom pill** (`HANDY_GDK_BACKEND=wayland`), and press **`Ctrl + Space`** again to stop, transcribe locally on CPU (0 W GTX 1650 wake!), copy to clipboard, and auto-paste into the focused input box via `handy-paste` (`wl-copy` + `ydotool` `Ctrl+V`).
-  - Uses the laptop's built-in mic (`Built-in Audio Analog Stereo`) by default so Bluetooth earbuds stay in high-quality A2DP stereo with 0 s profile-switch silence and no COSMIC volume OSD popup (changeable anytime in Handy Settings).
-  - **Swap Speech Models Anytime:** Open **`handy`** (or click tray icon) → **Models** → 1-click download/switch between **Parakeet**, **Whisper**, **Moonshine**, etc. Auto-unloads from RAM after 5 min idle (**0% idle CPU / ~25 MB idle RAM**).
+  - Press **`Ctrl + Space`** anywhere (Brave, T3 Code, Obsidian, Discord, VS Code) to start recording with a native Wayland `gtk-layer-shell` **live streaming bottom pill** (`HANDY_GDK_BACKEND=wayland`), and press **`Ctrl + Space`** again to stop, transcribe locally, copy to clipboard, and auto-paste into the focused input box via `handy-paste` (`wl-copy` + `ydotool` `Ctrl+V`).
+  - **Smart Power-Aware GPU/CPU Switching (`handy-power-sync`):** Automatically runs on **NVIDIA GTX 1650 Vulkan (~330 ms / 38× real-time, `min5` warm cache)** when plugged in (AC) on non-home Wi-Fi, and immediately switches to **efficient CPU mode (`min2` unload, 0 W dGPU RTD3 sleep)** the moment you unplug onto battery or join a Home Wi-Fi! Check anytime with `handy-power-sync --status`.
+  - **Zero-Touch Portable Setup:** `handy-setup` / `bootstrap.sh` automatically installs Handy, downloads & SHA-256 verifies `parakeet-unified-en-0.6b-Q8_0.gguf` into HuggingFace cache (reusing T3 Code's local copy if present), skips onboarding, pins the laptop built-in mic (`Built-in Audio Analog Stereo` — 0 s BT lag & no volume OSD popup), and configures all 5 AI prompt presets.
+  - **Swap Speech Models Anytime:** Open **`handy`** (or click tray icon) → **Models** → 1-click download/switch between **Parakeet**, **Whisper**, **Moonshine**, etc.
   - **Optional Multi-Prompt AI Rewrite (ChatGPT / Gemini / Groq / Ollama):** Open **`handy`** → **Post Processing** → turn ON, pick **OpenAI (ChatGPT)** or **Google Gemini** (`https://generativelanguage.googleapis.com/v1beta/openai`), paste your API key once, and switch anytime between your 5 pre-loaded system prompts (*Clean Dictation*, *Concise Chat*, *Coding / AI Prompt*, *Professional Email*, *Bullet Points*) or add your own!
   - Re-apply defaults anytime with `handy-setup` (or update binary with `handy-setup --install`).
 - **Bluetooth Volume Carry-Over (`bt-volume-sync` + WirePlumber):** Disables AVRCP hardware volume overrides (`51-bluez-volume.conf`) and carries over your exact active system volume & mute state whenever Bluetooth earbuds/headphones connect (never resetting to ~40%).
@@ -198,7 +199,8 @@ rec-shrink video.mp4             # General high-efficiency HEVC shrink (CQP 26)
 | **Display Refresh Rate** | **`60 Hz`** | **`144 Hz`** | **`60 Hz`** (if in `add-wifi` list) |
 | **Intel CPU Turbo Boost** | **Always OFF** (`≤2.3 GHz`) | **ON** (`up to 4.5 GHz`) | **OFF** (if in `add-wifi-cpu` list) |
 | **ASUS / ACPI Profile** | **`LowPower`** (`EPP=power`) | **`Performance`** (`EPP=performance`) | `Performance` |
-| **NVIDIA GTX 1650** | **`suspended` (~0 W)** *(HDMI unplugged)* | Active if HDMI/game uses it; else `suspended` | Same |
+| **NVIDIA GTX 1650** | **`suspended` (~0 W)** *(HDMI unplugged)* | Active if HDMI/game/Handy GPU uses it; else `suspended` | Same |
+| **Handy Voice ASR (`Ctrl + Space`)** | **Efficient CPU (`min2` unload, 0 W dGPU)** | **GTX 1650 Vulkan (~38× RT, `min5` warm)** | **Efficient CPU (`min2` unload)** |
 | **Battery Charge Limit** | — | Stops charging at **`80%`** (`asusd`) | Stops at **`80%`** |
 | **Weekly Auto-Cleaner** | **Skipped on battery** | Runs weekly on AC only | Runs weekly on AC only |
 

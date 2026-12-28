@@ -108,6 +108,18 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
     if verbose:
         print(f"Turbo Policy -> {'ON' if target else 'OFF'} ({reason})")
     set_turbo(target, verbose=verbose)
+    # Keep Handy voice dictation accelerator (GPU on AC+non-home vs CPU efficient mode) in lockstep
+    handy_sync = Path.home() / ".local/bin/handy-power-sync"
+    if handy_sync.exists():
+        try:
+            subprocess.run(
+                [str(handy_sync)] + ([] if verbose else ["--quiet"]),
+                stdout=None if verbose else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+        except Exception:
+            pass
     return target
 
 

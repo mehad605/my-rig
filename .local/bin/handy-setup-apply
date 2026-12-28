@@ -17,6 +17,7 @@ Usage:
   handy-setup-apply --install  # Download/update latest Handy release + apply defaults
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -30,6 +31,12 @@ APP_BIN = APP_ROOT / "usr/bin/handy"
 DATA_DIR = Path.home() / ".local/share/com.pais.handy"
 SETTINGS_FILE = DATA_DIR / "settings_store.json"
 DESKTOP_FILE = Path.home() / ".local/share/applications/handy.desktop"
+
+DEFAULT_MODEL_ID = "handy-computer/parakeet-unified-en-0.6b-gguf/parakeet-unified-en-0.6b-Q8_0.gguf"
+DEFAULT_MODEL_REPO = "handy-computer/parakeet-unified-en-0.6b-gguf"
+DEFAULT_MODEL_REV = "7e948f21b7bdbac698d3318db9d350f1096f3b6c"
+DEFAULT_MODEL_FILE = "parakeet-unified-en-0.6b-Q8_0.gguf"
+DEFAULT_MODEL_SHA256 = "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795"
 
 CURATED_PROMPTS = [
     {
@@ -136,6 +143,56 @@ def install_handy() -> bool:
     return APP_BIN.exists()
 
 
+def ensure_model_downloaded() -> bool:
+    """Pre-download Parakeet Unified EN 0.6B Q8_0 into HuggingFace hub cache so Handy
+    works 100% out-of-the-box on a fresh install with zero manual GUI downloads."""
+    hf_root = Path.home() / ".cache/huggingface/hub" / f"models--{DEFAULT_MODEL_REPO.replace('/', '--')}"
+    blobs_dir = hf_root / "blobs"
+    snap_dir = hf_root / "snapshots" / DEFAULT_MODEL_REV
+    refs_dir = hf_root / "refs"
+    blob_path = blobs_dir / DEFAULT_MODEL_SHA256
+    snap_link = snap_dir / DEFAULT_MODEL_FILE
+
+    if blob_path.exists() and blob_path.stat().st_size > 500_000_000 and snap_link.exists():
+        print(f"==> Model already cached: {DEFAULT_MODEL_FILE}")
+        return True
+
+    blobs_dir.mkdir(parents=True, exist_ok=True)
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    refs_dir.mkdir(parents=True, exist_ok=True)
+
+    # Reuse T3 Code's identical local model file if already present (saves a 700 MB download!)
+    t3_copy = Path.home() / ".t3/userdata/speech/models" / DEFAULT_MODEL_FILE
+    tmp_blob = blobs_dir / f"{DEFAULT_MODEL_SHA256}.tmp"
+    if t3_copy.exists() and t3_copy.stat().st_size > 500_000_000:
+        print(f"==> Copying existing local {DEFAULT_MODEL_FILE} from T3 Code cache...")
+        shutil.copy2(t3_copy, tmp_blob)
+    else:
+        url = f"https://huggingface.co/{DEFAULT_MODEL_REPO}/resolve/{DEFAULT_MODEL_REV}/{DEFAULT_MODEL_FILE}"
+        print(f"==> Downloading {DEFAULT_MODEL_FILE} (~700 MB) from HuggingFace...")
+        subprocess.check_call(["curl", "-fSL", "--progress-bar", "-o", str(tmp_blob), url])
+
+    # Verify SHA-256 integrity before committing into HF cache
+    h = hashlib.sha256()
+    with tmp_blob.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    if digest != DEFAULT_MODEL_SHA256:
+        tmp_blob.unlink(missing_ok=True)
+        print(f"Model SHA-256 mismatch: expected {DEFAULT_MODEL_SHA256}, got {digest}", file=sys.stderr)
+        return False
+
+    os.replace(tmp_blob, blob_path)
+    if snap_link.exists() or snap_link.is_symlink():
+        snap_link.unlink()
+    snap_link.symlink_to(f"../../blobs/{DEFAULT_MODEL_SHA256}")
+    (refs_dir / DEFAULT_MODEL_REV).write_text(DEFAULT_MODEL_REV, encoding="utf-8")
+    (refs_dir / "main").write_text(DEFAULT_MODEL_REV, encoding="utf-8")
+    print(f"==> Cached verified model: {snap_link}")
+    return True
+
+
 def write_desktop_entry() -> None:
     DESKTOP_FILE.parent.mkdir(parents=True, exist_ok=True)
     icon_candidates = list(APP_ROOT.glob("usr/share/icons/hicolor/*/apps/handy.png")) + list(APP_ROOT.glob("*.png"))
@@ -179,8 +236,10 @@ def apply_settings() -> None:
     s["paste_delay_ms"] = 0
     s["paste_delay_after_ms"] = 0
     s.setdefault("model_unload_timeout", "min5")
-    s["transcribe_accelerator"] = "cpu"  # Fast AVX2 CPU, 0W dGPU wake on hybrid laptops (changeable in Handy UI)
-    s.setdefault("selected_model", "handy-computer/parakeet-tdt-0.6b-v3-gguf/parakeet-tdt-0.6b-v3-Q8_0.gguf")
+    s.setdefault("transcribe_accelerator", "cpu")
+    s["transcribe_gpu_device"] = None
+    s.setdefault("selected_model", DEFAULT_MODEL_ID)
+    s["onboarding_completed"] = True
     s["start_hidden"] = True
     s["autostart_enabled"] = False  # managed cleanly via ~/.config/autostart/handy.desktop
     s.setdefault("show_tray_icon", True)
@@ -235,9 +294,14 @@ def main() -> int:
     if force_install or not APP_BIN.exists():
         if not install_handy():
             return 1
+    if "--skip-model" not in sys.argv:
+        ensure_model_downloaded()
     write_desktop_entry()
     apply_settings()
-    print("==> Handy ready! Trigger anytime with Alt + Space (or run 'handy' to open Settings).")
+    power_sync = Path.home() / ".local/bin/handy-power-sync"
+    if power_sync.exists():
+        subprocess.run([str(power_sync), "--no-restart"], check=False)
+    print("==> Handy ready! Trigger anytime with Ctrl + Space (or run 'handy' to open Settings).")
     return 0
 
 
