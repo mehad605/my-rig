@@ -48,26 +48,10 @@ fi
 # Prompt theme
 zinit ice depth=1; zinit light romkatv/powerlevel10k
 
-# UI & Live Autocomplete Plugins
-# NOTE: zsh-autocomplete manages compinit itself; configure styles before loading.
-zstyle '*:compinit' arguments -i -u -C
-zstyle ':autocomplete:*' default-context history-incremental-search-backward
-zstyle ':autocomplete:*' min-input 1
-zstyle ':autocomplete:*' delay 0.05
-zstyle ':autocomplete:*' add-semicolon no
-zstyle ':autocomplete:*:*' list-lines 8
-zstyle ':autocomplete:history-incremental-search-backward:*' list-lines 8
-zstyle ':autocomplete:history-search-backward:*' list-lines 10
-
+# UI & Completion Plugins
 zinit light zsh-users/zsh-completions
-zinit ice depth=1; zinit light marlonrichert/zsh-autocomplete
-
-# Override zsh-autocomplete's history renderer with our sleek fzf-tab-styled version
-if [[ -d "$HOME/.config/zsh/functions" ]]; then
-  fpath=("$HOME/.config/zsh/functions" $fpath)
-  unfunction _autocomplete__history_lines 2>/dev/null
-  autoload -Uz _autocomplete__history_lines
-fi
+zinit light zsh-users/zsh-autosuggestions
+zinit light Aloxaf/fzf-tab
 
 # Syntax Highlighting MUST be loaded last among UI plugins
 zinit light zsh-users/zsh-syntax-highlighting
@@ -78,6 +62,15 @@ zinit snippet OMZP::git
 zinit snippet OMZP::sudo
 zinit snippet OMZP::archlinux
 zinit snippet OMZP::uv
+
+# Completion System Initialization (cached per 24 hours)
+autoload -Uz compinit
+if [[ -n ${ZDOTDIR:-$HOME}/.zcompdump(#qN.mh+24) ]]; then
+  compinit
+else
+  compinit -C
+fi
+zinit cdreplay -q 2>/dev/null || true
 
 # Powerlevel10k config
 [[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
@@ -108,12 +101,13 @@ setopt hist_verify           # Don't execute immediately upon history expansion 
 
 
 # =============================================================================
-# COMPLETION STYLING (Sleek fzf-tab aesthetic: no blocky highlights, subtle bar)
+# COMPLETION STYLING
 # =============================================================================
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
-zstyle ':completion:*' list-colors "ma=1;38;5;255;48;5;237" "${(s.:.)LS_COLORS}"
-zstyle ':completion:*:history-lines' format $'%{\e[2;37m%}  ──────────────────────────────%{\e[0m%}'
-zstyle ':completion:*:default' select-prompt ''
+zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
+zstyle ':completion:*' menu no
+zstyle ':fzf-tab:complete:cd:*' fzf-preview 'ls --color=always $realpath'
+zstyle ':fzf-tab:complete:__zoxide_z:*' fzf-preview 'ls --color=always $realpath'
 
 
 # =============================================================================
@@ -127,54 +121,6 @@ bindkey '^p' history-beginning-search-backward-end
 bindkey '^n' history-beginning-search-forward-end
 bindkey '^[w' kill-region
 bindkey ' ' magic-space
-
-# Live autocomplete menu navigation (consistent Up/Down, Esc/Ctrl+C keep history mode)
-_zsh_live_reset_ctx() {
-  typeset -g curcontext='history-incremental-search-backward:::'
-}
-_zsh_live_down() {
-  _zsh_live_reset_ctx
-  zle menu-select
-}
-_zsh_live_up() {
-  if [[ -z $BUFFER ]]; then
-    zle up-history
-  else
-    _zsh_live_reset_ctx
-    zle menu-select
-  fi
-}
-_zsh_live_esc() {
-  _zsh_live_reset_ctx
-  zle send-break 2>/dev/null || true
-}
-zle -N _zsh_live_down
-zle -N _zsh_live_up
-zle -N _zsh_live_esc
-
-TRAPINT() {
-  _zsh_live_reset_ctx
-  return $(( 128 + $1 ))
-}
-
-bindkey '^[[B' _zsh_live_down                     # Down: enter live dropdown
-bindkey '^[OB' _zsh_live_down
-bindkey '^[[A' _zsh_live_up                       # Up: prev cmd if blank, else enter live dropdown
-bindkey '^[OA' _zsh_live_up
-bindkey '^I' menu-complete                        # Tab: insert/cycle top live match
-bindkey '^[[Z' reverse-menu-complete              # Shift+Tab: cycle backward
-bindkey -M menuselect '^I' menu-complete
-bindkey -M menuselect '^[[Z' reverse-menu-complete
-bindkey -M menuselect '^[[D' .backward-char '^[OD' .backward-char
-bindkey -M menuselect '^[[C' .forward-char  '^[OC' .forward-char
-bindkey -M menuselect '^[' send-break
-
-# Ctrl + Up / Down: step cleanly back/forward one command in full history
-# (works even while typing with the live autocomplete menu open)
-bindkey '^[[1;5A' up-history
-bindkey '^[[1;5B' down-history
-bindkey -M menuselect '^[[1;5A' up-history
-bindkey -M menuselect '^[[1;5B' down-history
 
 # Navigation keybindings
 bindkey "^[[1;5C" forward-word      # Ctrl + Right

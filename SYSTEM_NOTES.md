@@ -68,4 +68,4 @@
 ---
 
 ## 5. Future Ideas / Optional Enhancements (Backlog)
-- **Zsh Live Autocomplete — Dual History + Command/Alias Mode:** Currently the live dropdown (`zsh-autocomplete`) stays locked to matching previous commands (`history-incremental-search-backward`). Later, we could optionally add a quick toggle (or split/combined view) that also surfaces matching **aliases and installed commands** starting with what you typed (e.g. typing `brave` shows `brave`, `brave-apply-config`, `brave-sync-extensions` even if you haven't run them yet).
+- **Zsh Completion:** Uses standard `compinit` + `zsh-autosuggestions` + `fzf-tab` (reverted from the always-on history dropdown, which overrode `Tab` with history matches). `Tab` completes real files, folders, commands and flags; `Ctrl+R` opens fuzzy `fzf` history.
