@@ -1,0 +1,17 @@
+# WHY: Keeps your active system volume & mute state when Bluetooth earbuds/headphones
+# connect instead of resetting to ~40%.
+# IF THIS BREAKS: `systemctl --user restart bt-volume-sync.service`
+
+[Unit]
+Description=Bluetooth Output Volume Carry-Over Sync
+PartOf=graphical-session.target
+After=graphical-session.target wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/bt-volume-sync
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -168,19 +168,31 @@ def apply_settings() -> None:
         store["settings"] = s
 
     # COSMIC Wayland optimal defaults (never overwrite user API keys or active custom selections)
-    s.setdefault("keyboard_implementation", "none")
     s["keyboard_implementation"] = "none"
     s["typing_tool"] = "ydotool"
-    s.setdefault("paste_method", "shift_insert")
+    # external_script (handy-paste) owns wl-copy + ydotool Ctrl+V cleanly; keep
+    # clipboard_handling="dont_modify" so Handy doesn't fire a second wl-copy
+    # 1ms after handy-paste and cancel the clipboard offer mid-paste!
+    s["clipboard_handling"] = "dont_modify"
+    s["paste_method"] = "external_script"
+    s["external_script_path"] = str(Path.home() / ".local/bin/handy-paste")
+    s["paste_delay_ms"] = 0
+    s["paste_delay_after_ms"] = 0
     s.setdefault("model_unload_timeout", "min5")
     s["transcribe_accelerator"] = "cpu"  # Fast AVX2 CPU, 0W dGPU wake on hybrid laptops (changeable in Handy UI)
     s.setdefault("selected_model", "handy-computer/parakeet-tdt-0.6b-v3-gguf/parakeet-tdt-0.6b-v3-Q8_0.gguf")
-    s.setdefault("start_hidden", True)
-    s.setdefault("autostart_enabled", False)  # managed cleanly via ~/.config/autostart/handy.desktop
+    s["start_hidden"] = True
+    s["autostart_enabled"] = False  # managed cleanly via ~/.config/autostart/handy.desktop
     s.setdefault("show_tray_icon", True)
-    s.setdefault("overlay_position", "bottom")
-    # COSMIC tiles/floats non-layer-shell Tauri overlays as uncloseable windows; rely on tray icon + chime instead
-    s["overlay_style"] = "none"
+    s["overlay_position"] = "bottom"
+    # With HANDY_GDK_BACKEND=wayland in ~/.local/bin/handy, Handy's built-in
+    # gtk-layer-shell live streaming pill works natively on COSMIC Wayland!
+    s["overlay_style"] = "live"
+    # Use the laptop's built-in mic instead of Bluetooth headset HFP so Handy
+    # starts immediately (0s BT switch silence), keeps earbuds in A2DP stereo,
+    # and never triggers COSMIC's volume OSD on profile restore!
+    if not s.get("selected_microphone"):
+        s["selected_microphone"] = "Built-in Audio Analog Stereo"
     s.setdefault("push_to_talk", False)
     s.setdefault("shortcut_activation", "toggle")
     s["audio_feedback"] = True   # Crisp start/stop chime on Alt+Space

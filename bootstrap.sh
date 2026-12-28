@@ -329,7 +329,8 @@ expected_user_units() {
     wl-clip-persist.service \
     cliphist-text.service \
     cliphist-image.service \
-    ydotool.service
+    ydotool.service \
+    bt-volume-sync.service
   command -v psd >/dev/null 2>&1 && printf '%s\n' psd.service
 }
 

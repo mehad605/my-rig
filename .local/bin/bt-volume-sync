@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""
+Carry over the active output volume & mute state whenever Bluetooth audio connects.
+
+Tracks the current non-Bluetooth default sink's volume/mute state. Whenever a new
+`bluez_output.*` sink appears (wireless earbuds/headphones connected), applies the
+previous volume & mute state to the new Bluetooth sink once, so your volume stays
+exactly where it was before connecting (never resetting to ~40%).
+"""
+
+import re
+import subprocess
+import sys
+import time
+
+
+def run(cmd: list[str]) -> str:
+    try:
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return ""
+
+
+def get_default_sink() -> str:
+    return run(["pactl", "get-default-sink"]).strip()
+
+
+def get_sink_state(sink: str) -> tuple[str | None, str | None]:
+    vol_out = run(["pactl", "get-sink-volume", sink])
+    m = re.search(r"(\d+%)", vol_out)
+    vol = m.group(1) if m else None
+
+    mute_out = run(["pactl", "get-sink-mute", sink])
+    mute = None
+    if "yes" in mute_out.lower():
+        mute = "1"
+    elif "no" in mute_out.lower():
+        mute = "0"
+    return vol, mute
+
+
+def list_sinks() -> dict[str, str]:
+    out = run(["pactl", "list", "short", "sinks"])
+    sinks: dict[str, str] = {}
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            sinks[parts[0].strip()] = parts[1].strip()
+    return sinks
+
+
+def find_non_bt_sink(sinks: dict[str, str]) -> str | None:
+    default = get_default_sink()
+    if default and not default.startswith("bluez_output."):
+        return default
+    for name in sinks.values():
+        if not name.startswith("bluez_output."):
+            return name
+    return None
+
+
+def main() -> int:
+    sinks = list_sinks()
+    last_vol: str | None = None
+    last_mute: str | None = None
+
+    # Seed from current default sink (or non-BT sink)
+    cur_default = get_default_sink()
+    if cur_default:
+        last_vol, last_mute = get_sink_state(cur_default)
+
+    seen_bt_ids: set[str] = {
+        sid for sid, name in sinks.items() if name.startswith("bluez_output.")
+    }
+    ignore_bt_until = 0.0
+
+    proc = subprocess.Popen(
+        ["pactl", "subscribe"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        line = line.strip()
+        if not line:
+            continue
+
+        # Track volume/mute changes on whichever sink is currently default
+        # (ignoring initial connect-time events from newly connected BT sinks)
+        if "on sink #" in line and ("Event 'change'" in line):
+            cur = get_default_sink()
+            if cur and not (cur.startswith("bluez_output.") and time.monotonic() < ignore_bt_until):
+                vol, mute = get_sink_state(cur)
+                if vol:
+                    last_vol = vol
+                if mute is not None:
+                    last_mute = mute
+            continue
+
+        # Detect newly connected Bluetooth output sink
+        m = re.search(r"Event 'new' on sink #(\d+)", line)
+        if m:
+            sink_id = m.group(1)
+            if sink_id in seen_bt_ids:
+                continue
+            sinks = list_sinks()
+            name = sinks.get(sink_id, "")
+            if not name.startswith("bluez_output."):
+                continue
+
+            seen_bt_ids.add(sink_id)
+            ignore_bt_until = time.monotonic() + 2.5
+
+            # Grab volume from the previous non-BT sink if we don't have one yet
+            target_vol = last_vol
+            target_mute = last_mute
+            if not target_vol:
+                non_bt = find_non_bt_sink(sinks)
+                if non_bt:
+                    target_vol, target_mute = get_sink_state(non_bt)
+
+            if target_vol:
+                # Wait briefly for WirePlumber initial route setup, then enforce carried-over volume
+                time.sleep(0.35)
+                subprocess.run(
+                    ["pactl", "set-sink-volume", name, target_vol],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if target_mute is not None:
+                    subprocess.run(
+                        ["pactl", "set-sink-mute", name, target_mute],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                # Re-apply once more after 0.6s in case BT firmware sends a late AVRCP volume event
+                time.sleep(0.6)
+                subprocess.run(
+                    ["pactl", "set-sink-volume", name, target_vol],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            continue
+
+        m_rm = re.search(r"Event 'remove' on sink #(\d+)", line)
+        if m_rm:
+            seen_bt_ids.discard(m_rm.group(1))
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

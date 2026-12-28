@@ -14,7 +14,7 @@ Your single source of truth for **everything** installed, tuned, and automated o
 | **Change wallpaper / theme color** | **`Alt + L`** (click any of the 4 color dots to apply instantly + remember it) |
 | **Upscale a low-res wallpaper / GIF** | Highlight it in `Alt + L` → press **`Ctrl + U`** (replaces low-res original) |
 | **Filter & bulk-delete wallpapers** | Press **`D`** inside `Alt + L` (filter by folder/size/width/height → `Ctrl`/`Shift` select → `D`) |
-| **Voice-to-Text anywhere (Parakeet V3 + AI prompts)** | **`Alt + Space`** to start, **`Alt + Space`** again to stop & auto-paste (`handy` opens settings) |
+| **Voice-to-Text anywhere (Parakeet + AI prompts)** | **`Ctrl + Space`** to start, **`Ctrl + Space`** again to stop & auto-paste (`handy` opens settings) |
 | **Open clipboard history & auto-paste** | **`Super + V`** (`Enter` pastes, `Shift+Enter` pastes in terminal, `Alt+1..9` quick paste) |
 | **Take a screenshot (copy + save, zero popups)** | **`Print`** (area on cursor monitor) · **`Super+Print`** (full cursor monitor) · **`Alt+Print`** (all monitors) |
 | **Record screen quickly (no OBS)** | `rec-quick` (stop with `Ctrl+C` or `rec-stop`) |
@@ -67,7 +67,7 @@ That single line handles everything: live progress TUI, fastest mirrors, apps, S
 - **Parallel Asset Downloads:** `MoreWaita` icons, `realesrgan-ncnn-vulkan`, static-only `aesthetic-wallpapers` (GIFs skipped), and your 4 GitHub Brave extensions.
 - **System `/etc/` Tweaks (`system/etc/`):** `powertop` + USB mouse autosuspend exemption, non-sudo Intel Turbo (`intel-turbo.conf`), RAPL power stats, Hybrid NVIDIA RTD3 ~0 W sleep, HDMI DDC brightness, ASUS 80% charge cap + `LowPower`/`Performance`, Brave debloat/Energy Saver/14 Web Store extensions policies.
 - **App Auto-Config:** `brave-apply-config` (VA-API, GTK dark, vertical tabs, Shields lists, 4 GitHub extensions) and `obs-setup` (`Studio_HQ_Small` + `Studio_Easy`).
-- **Services:** `powertop`, `thermald`, `asusd`, `paccache.timer`, `btrfs-dedup.timer`, `nvidia-suspend/resume/hibernate`, `cosmic-auto-refresh`, `cosmic-auto-turbo`, `cosmic-clean-user.timer`, `wl-clip-persist`, `cliphist-*`, `ydotool`, `psd`, `awww-daemon`.
+- **Services:** `powertop`, `thermald`, `asusd`, `paccache.timer`, `btrfs-dedup.timer`, `nvidia-suspend/resume/hibernate`, `cosmic-auto-refresh`, `cosmic-auto-turbo`, `cosmic-clean-user.timer`, `wl-clip-persist`, `cliphist-*`, `ydotool`, `bt-volume-sync`, `psd`, `awww-daemon`.
 
 </details>
 
@@ -170,18 +170,20 @@ rec-shrink video.mp4             # General high-efficiency HEVC shrink (CQP 26)
 
 ---
 
-## 4. Voice-to-Text (`Alt + Space`), Clipboard, Screenshots & Terminal UX
+## 4. Voice-to-Text (`Ctrl + Space`), Clipboard, Screenshots & Terminal UX
 
-- **System-Wide Voice Dictation (`Alt + Space` — Handy):**
-  - Press **`Alt + Space`** anywhere (Brave, Kitty, Obsidian, Discord, VS Code) to start recording, and **`Alt + Space`** again to stop, transcribe locally on CPU (0 W GTX 1650 wake!), and auto-paste via `ydotool` (`Shift+Insert`, works in terminals & GUI apps).
-  - **Swap Speech Models Anytime:** Open **`handy`** (or click tray icon) → **Models** → 1-click download/switch between **Parakeet V3**, **Parakeet V2**, **Whisper**, **Moonshine**, etc. Auto-unloads from RAM after 5 min idle (**0% idle CPU / ~25 MB idle RAM**).
+- **System-Wide Voice Dictation (`Ctrl + Space` — Handy):**
+  - Press **`Ctrl + Space`** anywhere (Brave, T3 Code, Obsidian, Discord, VS Code) to start recording with a native Wayland `gtk-layer-shell` **live streaming bottom pill** (`HANDY_GDK_BACKEND=wayland`), and press **`Ctrl + Space`** again to stop, transcribe locally on CPU (0 W GTX 1650 wake!), copy to clipboard, and auto-paste into the focused input box via `handy-paste` (`wl-copy` + `ydotool` `Ctrl+V`).
+  - Uses the laptop's built-in mic (`Built-in Audio Analog Stereo`) by default so Bluetooth earbuds stay in high-quality A2DP stereo with 0 s profile-switch silence and no COSMIC volume OSD popup (changeable anytime in Handy Settings).
+  - **Swap Speech Models Anytime:** Open **`handy`** (or click tray icon) → **Models** → 1-click download/switch between **Parakeet**, **Whisper**, **Moonshine**, etc. Auto-unloads from RAM after 5 min idle (**0% idle CPU / ~25 MB idle RAM**).
   - **Optional Multi-Prompt AI Rewrite (ChatGPT / Gemini / Groq / Ollama):** Open **`handy`** → **Post Processing** → turn ON, pick **OpenAI (ChatGPT)** or **Google Gemini** (`https://generativelanguage.googleapis.com/v1beta/openai`), paste your API key once, and switch anytime between your 5 pre-loaded system prompts (*Clean Dictation*, *Concise Chat*, *Coding / AI Prompt*, *Professional Email*, *Bullet Points*) or add your own!
   - Re-apply defaults anytime with `handy-setup` (or update binary with `handy-setup --install`).
+- **Bluetooth Volume Carry-Over (`bt-volume-sync` + WirePlumber):** Disables AVRCP hardware volume overrides (`51-bluez-volume.conf`) and carries over your exact active system volume & mute state whenever Bluetooth earbuds/headphones connect (never resetting to ~40%).
 - **Clipboard Popup (`Super + V` / `cosmic-clip`):** True Wayland layer-shell Material 3 popup with live wallpaper art header (`wl-clip-persist` + `cliphist`).
   - **`Enter`** = auto-paste (`ydotool`) · **`Shift+Enter`** = terminal paste (`Ctrl+Shift+V`) · **`Ctrl+Enter`** = copy only · **`Alt+1..9`** = quick paste · **`Tab`** = filter · **`Ctrl+P`** = pin · **`Del`** = delete.
 - **Screenshots (`Print` / `Super + Print` / `Alt + Print` — Zero Monitor-Picker Popups, All Editable):**
   - Automatic mouse-cursor monitor detection (`cosmic-screenshot-wrap`, single-MIME `wl-copy --type image/png` ~15 ms, auto-saves to `Screenshots/`):
-    - **`Print`** — Opens **Flameshot** directly on whichever monitor your mouse cursor is on (drag box + edit; **`Enter`** copies & saves; **`Esc`** cancels).
+    - **`Print`** — Opens **Flameshot** directly on whichever monitor your mouse cursor is on (drag box + edit; **`Enter`** copies & saves; **`Esc`** cancels; `Ctrl+Backspace` unbound from `TYPE_CANCEL` so deleting words in text annotations never wipes your selection).
     - **`Super + Print`** — Opens **Flameshot** directly on your cursor's monitor with the **entire monitor pre-selected** (edit if you want, or just hit **`Enter`**).
     - **`Alt + Print`** — Captures **both / all monitors at once** into the Flameshot-style dual-monitor editor (arrow/box/pen/highlight/blur/crop; **`Enter`** copies & saves; **`Esc`** cancels).
 - **Kitty / Zsh Live Autocomplete:** Typing shows a clean green live history dropdown (`↓`/`↑`/`Tab` navigate, **`Ctrl+↑`/`Ctrl+↓`** step through full chronological history, **`Ctrl+R`** opens full fuzzy `fzf` history).

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# COSMIC Wayland paste helper for Handy (external_script paste_method).
+# 1. Copies transcript cleanly to Wayland clipboard via wl-copy (so it stays in clipboard).
+# 2. Returns immediately so Handy hides its layer-shell overlay FIRST.
+# 3. Detached worker waits briefly for overlay hide + clipboard sync, then sends
+#    Ctrl+V via ydotool into the focused input box.
+set -euo pipefail
+
+unset LD_LIBRARY_PATH
+export YDOTOOL_SOCKET="${YDOTOOL_SOCKET:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/.ydotool_socket}"
+
+if [ "$#" -gt 0 ]; then
+  TEXT="$*"
+else
+  TEXT="$(cat)"
+fi
+
+[ -n "$TEXT" ] || exit 0
+
+# Copy to Wayland clipboard synchronously (standard UTF-8 MIME types)
+wl-copy -- "$TEXT" </dev/null >/dev/null 2>&1
+
+# Return immediately so Handy hides its overlay, then inject Ctrl+V via ydotool
+setsid -f bash -c '
+  sleep 0.18
+  out="$(ydotool key -d 20 29:1 47:1 47:0 29:0 2>&1)"
+  rc=$?
+  printf "%s len=%d rc=%d out=%s\n" "$(date -Iseconds)" "$1" "$rc" "$out" >> /tmp/handy-paste.log 2>/dev/null || true
+' _ "${#TEXT}" </dev/null >/dev/null 2>&1

@@ -13,5 +13,8 @@ fi
 # Force CPU-only ONNX execution on hybrid laptops so NVIDIA dGPU stays at 0W RTD3 sleep
 export CUDA_VISIBLE_DEVICES=""
 export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+# Override AppImage's linuxdeploy-plugin-gtk GDK_BACKEND=x11 so Handy's built-in
+# gtk-layer-shell live streaming overlay works natively on COSMIC Wayland!
+export HANDY_GDK_BACKEND="${HANDY_GDK_BACKEND:-wayland}"
 
 exec "$APP_RUN" "$@"

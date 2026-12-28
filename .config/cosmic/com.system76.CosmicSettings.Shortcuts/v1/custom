@@ -70,7 +70,7 @@
     ): Maximize,
     (
         modifiers: [
-            Alt,
+            Ctrl,
         ],
         key: "space",
         description: Some("Handy Voice Dictation (Toggle)"),

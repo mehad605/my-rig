@@ -11,7 +11,7 @@ if pgrep -x handy >/dev/null 2>&1; then
   exec "$HANDY_BIN" --toggle-transcription
 fi
 
-nohup "$HANDY_BIN" --start-hidden >/dev/null 2>&1 &
+setsid -f "$HANDY_BIN" --start-hidden </dev/null >/dev/null 2>&1
 for _ in $(seq 1 30); do
   if pgrep -x handy >/dev/null 2>&1; then
     sleep 0.6
