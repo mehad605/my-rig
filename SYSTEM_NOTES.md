@@ -68,4 +68,4 @@
 ---
 
 ## 5. Future Ideas / Optional Enhancements (Backlog)
-- **Zsh Completion:** Uses standard `compinit` + `zsh-autosuggestions` + `fzf-tab` (reverted from the always-on history dropdown, which overrode `Tab` with history matches). `Tab` completes real files, folders, commands and flags; `Ctrl+R` opens fuzzy `fzf` history.
+- **Zsh Completion:** Standard `compinit` + `zsh-autosuggestions` + `fzf-tab` (reverted from the always-on history dropdown, which overrode `Tab` with history matches). `Tab` completes real files, folders, commands and flags; `Ctrl+Tab` (`\e[27;5;9~`, sent by Kitty's `map ctrl+tab send_text all \e[27;5;9~`) opens a compact `fzf` history dropdown seeded with `$LBUFFER` via `fzf-history-widget`; `Ctrl+R` opens full fuzzy `fzf` history.

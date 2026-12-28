@@ -187,7 +187,10 @@ rec-shrink video.mp4             # General high-efficiency HEVC shrink (CQP 26)
     - **`Print`** — Opens **Flameshot** directly on whichever monitor your mouse cursor is on (drag box + edit; **`Enter`** copies & saves; **`Esc`** cancels; `Ctrl+Backspace` unbound from `TYPE_CANCEL` so deleting words in text annotations never wipes your selection).
     - **`Super + Print`** — Opens **Flameshot** directly on your cursor's monitor with the **entire monitor pre-selected** (edit if you want, or just hit **`Enter`**).
     - **`Alt + Print`** — Captures **both / all monitors at once** into the Flameshot-style dual-monitor editor (arrow/box/pen/highlight/blur/crop; **`Enter`** copies & saves; **`Esc`** cancels).
-- **Kitty / Zsh Completion:** Standard completion with `zsh-autosuggestions` + `fzf-tab` — **`Tab`** completes real files, folders, commands & flags (`cd do<Tab>` → `cd Documents/`), **`↑`/`↓`** browses history, **`Ctrl+P`/`Ctrl+N`** searches history by prefix, **`Ctrl+R`** opens full fuzzy `fzf` history.
+- **Kitty / Zsh Completion:** Standard completion with `zsh-autosuggestions` + `fzf-tab` —
+  - **`Tab`** = normal completion of real files, folders, commands & flags (`cd do<Tab>` → `cd Documents/`).
+  - **`Ctrl+Tab`** = on-demand compact `fzf` history dropdown seeded with whatever you've typed (shows past commands that **started with or contained** it, e.g. `cd do` + `Ctrl+Tab` → `cd ~/Downloads`; `Enter` fills the line, `Esc` cancels). No history popup ever appears unless you press it.
+  - **`↑`/`↓`** = browse history · **`Ctrl+P`/`Ctrl+N`** = prefix history search · **`Ctrl+R`** = full fuzzy `fzf` history.
 
 ---
 

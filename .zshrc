@@ -200,6 +200,15 @@ nvm() {
 if command -v fzf >/dev/null 2>&1; then
   [[ -f /usr/share/fzf/completion.zsh ]] && source /usr/share/fzf/completion.zsh
   [[ -f /usr/share/fzf/key-bindings.zsh ]] && source /usr/share/fzf/key-bindings.zsh
+
+  # Ctrl+Tab (Kitty sends \e[27;5;9~): on-demand history dropdown seeded with the
+  # current line (prefix/substring matches). Tab stays normal completion.
+  _zsh_history_dropdown() {
+    local FZF_CTRL_R_OPTS="--height=10 --min-height=0 --layout=reverse --border=none --info=inline --prompt='history › ' --color=fg:#cad3f5,bg:#24273a,hl:#c084fc,pointer:#c084fc,prompt:#c084fc"
+    zle fzf-history-widget
+  }
+  zle -N _zsh_history_dropdown
+  bindkey '\e[27;5;9~' _zsh_history_dropdown
 fi
 
 if command -v zoxide >/dev/null 2>&1; then
