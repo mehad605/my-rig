@@ -16,6 +16,7 @@ configured Google Gemini free-tier key (Theo Browne / T3 Code style), with:
 import argparse
 import base64
 import html as html_lib
+import http.client
 import json
 import mimetypes
 import os
@@ -39,6 +40,7 @@ MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 MAX_VIDEO_BYTES = 15 * 1024 * 1024
 MAX_TEXT_BYTES = 16 * 1024
+MAX_PROMPT_CHARS = 12_000
 MAX_TOTAL_MEDIA_BYTES = 20 * 1024 * 1024
 MAX_ATTACHMENTS = 4
 
@@ -360,27 +362,45 @@ def load_gemini_config() -> Tuple[str, str]:
     return api_key, model
 
 
-def call_gemini_multimodal(text: str, extra_parts: List[dict], cancel_event: Optional[threading.Event] = None) -> str:
+def call_gemini_multimodal(
+    text: str,
+    extra_parts: List[dict],
+    cancel_event: Optional[threading.Event] = None,
+    conn_holder: Optional[dict] = None,
+) -> str:
     api_key, model = load_gemini_config()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    path = f"/v1beta/models/{model}:generateContent"
     parts = [{"text": REFINE_PROMPT.format(text=text)}] + extra_parts
     body = json.dumps({
         "contents": [{"parts": parts}],
         "generationConfig": {"temperature": 0.1},
     }).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-        method="POST",
-    )
-    resp = urllib.request.urlopen(req, timeout=30)
+    conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=30)
+    if conn_holder is not None:
+        conn_holder["conn"] = conn
     try:
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("Cancelled")
-        data = json.loads(resp.read().decode("utf-8"))
+        conn.request(
+            "POST",
+            path,
+            body=body,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        )
+        if cancel_event and cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status >= 400:
+            raise RuntimeError(f"Gemini HTTP {resp.status}")
+        data = json.loads(raw.decode("utf-8"))
     finally:
-        resp.close()
+        if conn_holder is not None:
+            conn_holder.pop("conn", None)
+        try:
+            conn.close()
+        except Exception:
+            pass
     if cancel_event and cancel_event.is_set():
         raise RuntimeError("Cancelled")
     cands = data.get("candidates") or []
@@ -460,6 +480,7 @@ def run_with_layer_shell_pill(
     t0 = time.monotonic()
     mr, mb = _load_pill_pos()
     state = {"rc": 0, "done": False, "dragging": False, "drag_rx": 0.0, "drag_ry": 0.0, "mr": mr, "mb": mb, "frame": 0}
+    conn_holder: dict = {}
 
     win = Gtk.Window()
     win.set_decorated(False)
@@ -578,7 +599,13 @@ def run_with_layer_shell_pill(
     def on_cancel(_btn):
         if not state["done"]:
             cancel_event.set()
-            finish_and_quit("Cancelled", "original kept", 0, 900)
+            c = conn_holder.pop("conn", None)
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            finish_and_quit("Cancelled", "connection dropped", 0, 900)
 
     cancel_btn.connect("clicked", on_cancel)
 
@@ -593,7 +620,7 @@ def run_with_layer_shell_pill(
 
     def worker():
         try:
-            refined = call_gemini_multimodal(text, extra_parts, cancel_event)
+            refined = call_gemini_multimodal(text, extra_parts, cancel_event, conn_holder)
             if cancel_event.is_set():
                 return
             if chips:
@@ -710,6 +737,12 @@ def main() -> int:
         if used_select_all:
             _yd_key(yd_env, "106:1", "106:0")
         notify("Prompt Refine", "Nothing to refine — focus an input box first.", "low", 2000)
+        return 0
+
+    if len(text) > MAX_PROMPT_CHARS:
+        if used_select_all:
+            _yd_key(yd_env, "106:1", "106:0")
+        notify("Prompt Refine aborted", f"Text too large ({len(text):,} chars > {MAX_PROMPT_CHARS:,} limit). Nothing sent.", "normal", 3000)
         return 0
 
     if used_select_all and len(text) > 4000:
