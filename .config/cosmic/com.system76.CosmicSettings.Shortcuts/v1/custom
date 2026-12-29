@@ -73,16 +73,23 @@
             Ctrl,
         ],
         key: "space",
-        description: Some("Handy Voice Dictation (Raw Toggle)"),
-    ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle\""),
+        description: Some("Handy Voice Dictation (AI Refined Prompt)"),
+    ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle --post-process\""),
     (
         modifiers: [
             Ctrl,
             Shift,
         ],
         key: "space",
-        description: Some("Handy Voice Dictation (AI Refined Prompt)"),
-    ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle --post-process\""),
+        description: Some("Handy Voice Dictation (Raw Toggle)"),
+    ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle\""),
+    (
+        modifiers: [
+            Ctrl,
+        ],
+        key: "i",
+        description: Some("Refine Typed Prompt (Gemini, preserves attachments)"),
+    ): Spawn("sh -c \"$HOME/.local/bin/prompt-refine\""),
     (
         modifiers: [
             Ctrl,

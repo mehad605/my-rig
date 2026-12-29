@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # COSMIC Wayland toggle for Handy:
-#   handy-toggle                  -> Ctrl+Space:       fast raw dictation (--toggle-transcription)
-#   handy-toggle --post-process   -> Ctrl+Shift+Space: AI-refined prompt (--toggle-post-process)
+#   handy-toggle --post-process   -> Ctrl+Space:       AI-refined prompt (--toggle-post-process)
+#   handy-toggle                  -> Ctrl+Shift+Space: fast raw dictation (--toggle-transcription)
 # On Battery -> blocked with desktop notification (unless HANDY_ALLOW_BATTERY=1)
 set -euo pipefail
 
