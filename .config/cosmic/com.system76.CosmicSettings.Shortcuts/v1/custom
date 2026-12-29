@@ -77,7 +77,8 @@
     ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle\""),
     (
         modifiers: [
-            Alt,
+            Ctrl,
+            Shift,
         ],
         key: "space",
         description: Some("Handy Voice Dictation (AI Refined Prompt)"),
