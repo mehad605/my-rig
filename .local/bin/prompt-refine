@@ -2,14 +2,15 @@
 """
 Refine typed prompt text in-place globally across desktop apps & browsers using Handy's
 configured Google Gemini free-tier key (Theo Browne / T3 Code style), with:
-  - Instant replace-in-place visual indicator (`notify-send -p` / `-r <id>`):
-      "✨ Refining prompt…" -> "✓ Refined" (or "✗ Failed / aborted")
-  - Read-only multimodal context: sends referenced images (<=4MB), audio (<=10MB),
-    short videos (<=15MB), inline data:image/file:// HTML imgs, and text/markdown/code
-    files (<=16KB) to Gemini native generateContent so the refiner understands the full
-    context WITHOUT ever returning or altering any attachment!
+  - Floating bottom-right GTK LayerShell status pill (zero focus steal):
+      * Stays visible while Gemini is processing (live spinner + elapsed timer + context count)
+      * Hold Shift + drag with mouse to move anywhere (position persisted across runs)
+      * Cancel button (✕) aborts the in-flight request immediately without pasting
+      * Falls back to notify-send if GtkLayerShell is unavailable
+  - Read-only multimodal context: images (<=4MB), audio (<=10MB), short videos (<=15MB),
+    recent T3/cliphist pasted images, and text/markdown/code files (<=16KB).
   - Strict inline HTML chip preservation (`__CHIP_N__` sentinels + exact HTML restore).
-  - Never reads stale PRIMARY selection; never reads secret files (.env, keys, settings_store).
+  - Never reads stale PRIMARY selection; guards against full-page Ctrl+A.
 """
 
 import argparse
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -30,6 +32,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 HANDY_SETTINGS = Path.home() / ".local/share/com.pais.handy/settings_store.json"
+POS_FILE = Path.home() / ".local/state/prompt-refine/pill-pos.json"
 DEFAULT_MODEL = "gemini-flash-lite-latest"
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
@@ -217,8 +220,6 @@ def _is_sensitive_path(p_str: str) -> bool:
 
 
 def _resolve_recent_pasted_images(chip_count: int, already_have: int) -> Tuple[List[dict], List[str]]:
-    """When inline HTML chips have no data:/file:// URI (e.g. T3 Code 'image.png' chip),
-    read recent pending T3 attachments (<=10 min old) or latest cliphist image read-only."""
     need = max(0, min(MAX_ATTACHMENTS - already_have, chip_count))
     if need <= 0:
         return [], []
@@ -226,7 +227,6 @@ def _resolve_recent_pasted_images(chip_count: int, already_have: int) -> Tuple[L
     labels: List[str] = []
     now = time.time()
 
-    # 1. Check T3 Code's attachments dir (prefer pending-* pasted images <= 10 min old)
     att_dir = Path.home() / ".t3/userdata/attachments"
     if att_dir.is_dir():
         cands = []
@@ -251,7 +251,6 @@ def _resolve_recent_pasted_images(chip_count: int, already_have: int) -> Tuple[L
         if parts:
             return parts, labels
 
-    # 2. Fallback: latest binary image in cliphist (most recent clipboard screenshot)
     if shutil.which("cliphist"):
         try:
             out = subprocess.check_output(["cliphist", "list"], stderr=subprocess.DEVNULL, timeout=2)
@@ -272,7 +271,6 @@ def _resolve_recent_pasted_images(chip_count: int, already_have: int) -> Tuple[L
 
 
 def build_multimodal_parts(text: str, extra_refs: List[str], chip_count: int = 0) -> Tuple[List[dict], List[str]]:
-    """Collect read-only Gemini parts for referenced images/audio/video/text files."""
     parts: List[dict] = []
     labels: List[str] = []
     seen = set()
@@ -287,7 +285,6 @@ def build_multimodal_parts(text: str, extra_refs: List[str], chip_count: int = 0
             continue
         seen.add(raw)
 
-        # Inline data:image/...;base64,...
         if raw.startswith("data:image/") and ";base64," in raw:
             header, b64 = raw.split(";base64,", 1)
             mime = header[5:]
@@ -298,12 +295,7 @@ def build_multimodal_parts(text: str, extra_refs: List[str], chip_count: int = 0
                 total_bytes += est_bytes
             continue
 
-        # Local file path / file:// URI
-        if raw.startswith("file://"):
-            raw_path = urllib.parse.unquote(raw[7:])
-        else:
-            raw_path = os.path.expanduser(raw)
-
+        raw_path = urllib.parse.unquote(raw[7:]) if raw.startswith("file://") else os.path.expanduser(raw)
         if _is_sensitive_path(raw_path):
             continue
         p = Path(raw_path)
@@ -341,8 +333,6 @@ def build_multimodal_parts(text: str, extra_refs: List[str], chip_count: int = 0
         except OSError:
             continue
 
-    # If inline chips existed without explicit URIs/paths (e.g. T3 pasted screenshot chips),
-    # grab recent pending T3 attachment / latest cliphist image read-only!
     if chip_count > 0 and not any(lbl.startswith("image:") or lbl == "image" for lbl in labels):
         rp, rl = _resolve_recent_pasted_images(chip_count, len(labels))
         parts.extend(rp)
@@ -351,21 +341,13 @@ def build_multimodal_parts(text: str, extra_refs: List[str], chip_count: int = 0
     return parts, labels
 
 
-def notify(title: str, body: str = "", urgency: str = "low", timeout_ms: int = 2400, replace_id: Optional[int] = None) -> Optional[int]:
+def notify(title: str, body: str = "", urgency: str = "low", timeout_ms: int = 2400) -> None:
     if not shutil.which("notify-send"):
-        return None
-    cmd = ["notify-send", "-a", "Prompt Refine", "-u", urgency, "-t", str(timeout_ms), "-p"]
-    if replace_id is not None:
-        cmd += ["-r", str(replace_id)]
-    cmd += [title]
+        return
+    cmd = ["notify-send", "-a", "Prompt Refine", "-u", urgency, "-t", str(timeout_ms), title]
     if body:
         cmd.append(body)
-    try:
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=2)
-        s = r.stdout.strip()
-        return int(s) if s.isdigit() else replace_id
-    except Exception:
-        return replace_id
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def load_gemini_config() -> Tuple[str, str]:
@@ -378,7 +360,7 @@ def load_gemini_config() -> Tuple[str, str]:
     return api_key, model
 
 
-def call_gemini_multimodal(text: str, extra_parts: List[dict]) -> str:
+def call_gemini_multimodal(text: str, extra_parts: List[dict], cancel_event: Optional[threading.Event] = None) -> str:
     api_key, model = load_gemini_config()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     parts = [{"text": REFINE_PROMPT.format(text=text)}] + extra_parts
@@ -392,8 +374,15 @@ def call_gemini_multimodal(text: str, extra_parts: List[dict]) -> str:
         headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    resp = urllib.request.urlopen(req, timeout=30)
+    try:
+        if cancel_event and cancel_event.is_set():
+            raise RuntimeError("Cancelled")
         data = json.loads(resp.read().decode("utf-8"))
+    finally:
+        resp.close()
+    if cancel_event and cancel_event.is_set():
+        raise RuntimeError("Cancelled")
     cands = data.get("candidates") or []
     if not cands:
         raise RuntimeError("Gemini returned no candidates.")
@@ -434,9 +423,212 @@ def _yd_key(yd_env: dict, *keys: str) -> None:
     subprocess.run(["ydotool", "key", *keys], env=yd_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _load_pill_pos() -> Tuple[int, int]:
+    try:
+        d = json.loads(POS_FILE.read_text(encoding="utf-8"))
+        return max(0, int(d.get("margin_right", 22))), max(0, int(d.get("margin_bottom", 22)))
+    except Exception:
+        return 22, 22
+
+
+def _save_pill_pos(margin_right: int, margin_bottom: int) -> None:
+    try:
+        POS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        POS_FILE.write_text(json.dumps({"margin_right": margin_right, "margin_bottom": margin_bottom}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def run_with_layer_shell_pill(
+    text: str,
+    chips: Dict[str, str],
+    extra_parts: List[dict],
+    ctx_labels: List[str],
+    used_select_all: bool,
+    yd_env: dict,
+    cancel_event: threading.Event,
+) -> int:
+    """Display a draggable (Shift+drag) bottom-right GTK LayerShell pill with Cancel button."""
+    os.environ.setdefault("GDK_BACKEND", "wayland")
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
+
+    FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    t0 = time.monotonic()
+    mr, mb = _load_pill_pos()
+    state = {"rc": 0, "done": False, "dragging": False, "drag_rx": 0.0, "drag_ry": 0.0, "mr": mr, "mb": mb, "frame": 0}
+
+    win = Gtk.Window()
+    win.set_decorated(False)
+    screen = win.get_screen()
+    visual = screen.get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+
+    GtkLayerShell.init_for_window(win)
+    GtkLayerShell.set_namespace(win, "prompt-refine-pill")
+    GtkLayerShell.set_layer(win, GtkLayerShell.Layer.OVERLAY)
+    GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
+    GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.BOTTOM, True)
+    GtkLayerShell.set_anchor(win, GtkLayerShell.Edge.RIGHT, True)
+    GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, mr)
+    GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, mb)
+
+    css = Gtk.CssProvider()
+    css.load_from_data(b"""
+        window { background: transparent; }
+        #pill {
+            background: rgba(24, 24, 37, 0.94);
+            border: 1px solid rgba(180, 190, 254, 0.35);
+            border-radius: 999px;
+            padding: 7px 12px;
+        }
+        #pill-label {
+            color: #e6e8f5;
+            font-size: 12.5px;
+            font-weight: 600;
+        }
+        #pill-sub {
+            color: #a6adc8;
+            font-size: 11px;
+        }
+        #cancel-btn {
+            background: rgba(243, 139, 168, 0.16);
+            color: #f38ba8;
+            border: 1px solid rgba(243, 139, 168, 0.42);
+            border-radius: 999px;
+            padding: 2px 8px;
+            font-size: 11.5px;
+            font-weight: 700;
+            min-height: 20px;
+            min-width: 20px;
+        }
+        #cancel-btn:hover {
+            background: rgba(243, 139, 168, 0.32);
+        }
+    """)
+    Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    ev_box = Gtk.EventBox()
+    ev_box.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+    pill = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    pill.set_name("pill")
+
+    ctx_short = f"{len(ctx_labels)} ctx" if ctx_labels else "text"
+    lbl = Gtk.Label(label=f"⠋ Refining…")
+    lbl.set_name("pill-label")
+    sub = Gtk.Label(label=f"{ctx_short} · 0.0s")
+    sub.set_name("pill-sub")
+    sub.set_tooltip_text("Hold Shift + drag to move this indicator")
+
+    cancel_btn = Gtk.Button(label="✕")
+    cancel_btn.set_name("cancel-btn")
+    cancel_btn.set_can_focus(False)
+    cancel_btn.set_tooltip_text("Cancel cloud request")
+
+    pill.pack_start(lbl, False, False, 0)
+    pill.pack_start(sub, False, False, 0)
+    pill.pack_start(cancel_btn, False, False, 0)
+    ev_box.add(pill)
+    win.add(ev_box)
+
+    def on_press(_w, event):
+        if event.button == 1 and (event.state & Gdk.ModifierType.SHIFT_MASK):
+            state["dragging"] = True
+            state["drag_rx"] = event.x_root
+            state["drag_ry"] = event.y_root
+            return True
+        return False
+
+    def on_motion(_w, event):
+        if not state["dragging"]:
+            return False
+        dx = event.x_root - state["drag_rx"]
+        dy = event.y_root - state["drag_ry"]
+        state["drag_rx"] = event.x_root
+        state["drag_ry"] = event.y_root
+        state["mr"] = max(0, int(round(state["mr"] - dx)))
+        state["mb"] = max(0, int(round(state["mb"] - dy)))
+        GtkLayerShell.set_margin(win, GtkLayerShell.Edge.RIGHT, state["mr"])
+        GtkLayerShell.set_margin(win, GtkLayerShell.Edge.BOTTOM, state["mb"])
+        return True
+
+    def on_release(_w, _event):
+        if state["dragging"]:
+            state["dragging"] = False
+            _save_pill_pos(state["mr"], state["mb"])
+            return True
+        return False
+
+    ev_box.connect("button-press-event", on_press)
+    ev_box.connect("motion-notify-event", on_motion)
+    ev_box.connect("button-release-event", on_release)
+
+    def finish_and_quit(title: str, sub_txt: str, rc: int, delay_ms: int) -> None:
+        state["done"] = True
+        state["rc"] = rc
+        lbl.set_text(title)
+        sub.set_text(sub_txt)
+        cancel_btn.set_visible(False)
+        GLib.timeout_add(delay_ms, Gtk.main_quit)
+
+    def on_cancel(_btn):
+        if not state["done"]:
+            cancel_event.set()
+            finish_and_quit("Cancelled", "original kept", 0, 900)
+
+    cancel_btn.connect("clicked", on_cancel)
+
+    def on_tick():
+        if state["done"]:
+            return False
+        state["frame"] = (state["frame"] + 1) % len(FRAMES)
+        elapsed = time.monotonic() - t0
+        lbl.set_text(f"{FRAMES[state['frame']]} Refining…")
+        sub.set_text(f"{ctx_short} · {elapsed:.1f}s")
+        return True
+
+    def worker():
+        try:
+            refined = call_gemini_multimodal(text, extra_parts, cancel_event)
+            if cancel_event.is_set():
+                return
+            if chips:
+                missing = [t for t in chips if refined.count(t) != 1]
+                if missing:
+                    GLib.idle_add(finish_and_quit, "✗ Aborted", "chip mismatch", 1, 2400)
+                    return
+                _wl_copy_html(restore_chips_to_html(refined, chips))
+            else:
+                _wl_copy_plain(refined)
+            time.sleep(0.06)
+            if cancel_event.is_set():
+                return
+            if used_select_all:
+                _yd_key(yd_env, "29:1", "30:1", "30:0", "29:0")
+                time.sleep(0.05)
+            _yd_key(yd_env, "29:1", "47:1", "47:0", "29:0")
+            dt = time.monotonic() - t0
+            GLib.idle_add(finish_and_quit, "✓ Refined", f"{dt:.1f}s", 0, 1000)
+        except Exception as e:
+            if cancel_event.is_set():
+                return
+            GLib.idle_add(finish_and_quit, "✗ Failed", type(e).__name__, 1, 2600)
+
+    GLib.timeout_add(90, on_tick)
+    threading.Thread(target=worker, daemon=True).start()
+    win.show_all()
+    Gtk.main()
+    return state["rc"]
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Refine typed prompt in-place with multimodal read-only context")
+    parser = argparse.ArgumentParser(description="Refine typed prompt in-place with draggable status pill & cancel")
     parser.add_argument("--test", metavar="TEXT", help="Test refinement on TEXT (reads referenced files/media)")
+    parser.add_argument("--demo-pill", action="store_true", help="Show the bottom-right pill for 4s to test Shift+drag & Cancel")
     args = parser.parse_args()
 
     if args.test is not None:
@@ -445,17 +637,48 @@ def main() -> int:
         print(call_gemini_multimodal(args.test, parts))
         return 0
 
+    if args.demo_pill:
+        ev = threading.Event()
+        # Show the bottom-right pill visually for 4s (without calling Gemini or pasting)
+        os.environ.setdefault("GDK_BACKEND", "wayland")
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
+        mr, mb = _load_pill_pos()
+        st = {"dragging": False, "rx": 0.0, "ry": 0.0, "mr": mr, "mb": mb}
+        w = Gtk.Window()
+        w.set_decorated(False)
+        vis = w.get_screen().get_rgba_visual()
+        if vis:
+            w.set_visual(vis)
+        GtkLayerShell.init_for_window(w)
+        GtkLayerShell.set_layer(w, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_keyboard_mode(w, GtkLayerShell.KeyboardMode.NONE)
+        GtkLayerShell.set_anchor(w, GtkLayerShell.Edge.BOTTOM, True)
+        GtkLayerShell.set_anchor(w, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(w, GtkLayerShell.Edge.RIGHT, mr)
+        GtkLayerShell.set_margin(w, GtkLayerShell.Edge.BOTTOM, mb)
+        b = Gtk.Box(spacing=8)
+        b.pack_start(Gtk.Label(label="⠋ Refining… (demo)"), False, False, 6)
+        cb = Gtk.Button(label="✕")
+        cb.connect("clicked", lambda *_: Gtk.main_quit())
+        b.pack_start(cb, False, False, 4)
+        w.add(b)
+        GLib.timeout_add(4000, Gtk.main_quit)
+        w.show_all()
+        Gtk.main()
+        return 0
+
     yd_env = _ydotool_env()
-    # Wait for Super+; release & explicitly release Super/Ctrl/Shift/Alt
     time.sleep(0.28)
     _yd_key(yd_env, "125:0", "126:0", "42:0", "54:0", "29:0", "97:0", "56:0", "100:0")
     time.sleep(0.05)
 
-    # Snapshot clipboard BEFORE copying (NEVER read stale PRIMARY selection!)
     prev_plain = _wl_paste_type("text/plain")
     prev_html = _wl_paste_type("text/html")
 
-    # 1. Try copying active selection (Ctrl+C)
     _yd_key(yd_env, "29:1", "46:1", "46:0", "29:0")
     time.sleep(0.10)
     new_plain = _wl_paste_type("text/plain")
@@ -471,7 +694,6 @@ def main() -> int:
         new_plain = _wl_paste_type("text/plain")
         new_html = _wl_paste_type("text/html")
 
-    # 2. Extract inline rich HTML chips + media URIs
     chips: Dict[str, str] = {}
     media_refs: List[str] = []
     text = new_plain
@@ -490,44 +712,39 @@ def main() -> int:
         notify("Prompt Refine", "Nothing to refine — focus an input box first.", "low", 2000)
         return 0
 
-    # Guard: if Ctrl+A accidentally grabbed an entire webpage (>4000 chars), deselect & abort!
     if used_select_all and len(text) > 4000:
         _yd_key(yd_env, "106:1", "106:0")
         notify("Prompt Refine", "Focus an input box (aborted — selection looked like a full page).", "low", 2800)
         return 0
 
-    # 3. Collect read-only multimodal context (incl. recent pasted T3 / cliphist screenshots!)
     extra_parts, ctx_labels = build_multimodal_parts(text, media_refs, chip_count=len(chips))
-    status_body = f"Context: {', '.join(ctx_labels)}" if ctx_labels else "Text only (Gemini Flash-Lite)"
-    nid = notify("✨ Refining prompt…", status_body, "low", 15000)
+    cancel_event = threading.Event()
 
-    # 4. Call Gemini native generateContent
     try:
-        refined = call_gemini_multimodal(text, extra_parts)
-    except Exception as e:
-        notify("✗ Refine failed", f"{type(e).__name__}: {str(e)[:90]}", "normal", 3500, nid)
-        return 1
-
-    # 5. Verify every inline HTML chip survived verbatim
-    if chips:
-        missing = [t for t in chips if refined.count(t) != 1]
-        if missing:
-            notify("✗ Refinement aborted", "Inline attachment chip would have changed; original kept.", "normal", 3200, nid)
+        return run_with_layer_shell_pill(text, chips, extra_parts, ctx_labels, used_select_all, yd_env, cancel_event)
+    except Exception:
+        # Fallback to plain notify-send if GtkLayerShell is unavailable
+        notify("✨ Refining prompt…", f"Context: {', '.join(ctx_labels)}" if ctx_labels else "Text only", "low", 15000)
+        try:
+            refined = call_gemini_multimodal(text, extra_parts, cancel_event)
+            if chips:
+                missing = [t for t in chips if refined.count(t) != 1]
+                if missing:
+                    notify("✗ Refinement aborted", "Inline chip mismatch; original kept.", "normal", 3000)
+                    return 1
+                _wl_copy_html(restore_chips_to_html(refined, chips))
+            else:
+                _wl_copy_plain(refined)
+            time.sleep(0.06)
+            if used_select_all:
+                _yd_key(yd_env, "29:1", "30:1", "30:0", "29:0")
+                time.sleep(0.05)
+            _yd_key(yd_env, "29:1", "47:1", "47:0", "29:0")
+            notify("✓ Prompt refined", "", "low", 1200)
+            return 0
+        except Exception as e:
+            notify("✗ Refine failed", f"{type(e).__name__}: {str(e)[:80]}", "normal", 3000)
             return 1
-
-    # 6. Write refined content (with restored HTML chips if any) and replace
-    if chips:
-        _wl_copy_html(restore_chips_to_html(refined, chips))
-    else:
-        _wl_copy_plain(refined)
-    time.sleep(0.06)
-
-    if used_select_all:
-        _yd_key(yd_env, "29:1", "30:1", "30:0", "29:0")
-        time.sleep(0.05)
-    _yd_key(yd_env, "29:1", "47:1", "47:0", "29:0")
-    notify("✓ Prompt refined", status_body, "low", 1200, nid)
-    return 0
 
 
 if __name__ == "__main__":
