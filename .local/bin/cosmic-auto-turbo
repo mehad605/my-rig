@@ -6,7 +6,7 @@ Modes:
   1. Battery (Teaching / Mobile) -> maximum battery life:
        * Intel Turbo OFF (no_turbo=1), min_perf_pct=18 (if writable)
        * powerprofilesctl = power-saver (sets platform_profile=low-power + EPP=power)
-       * pcie_aspm = powersupersave, vm.laptop_mode = 5 (if writable via tmpfiles.d)
+       * pcie_aspm = powersupersave (if writable via tmpfiles.d)
        * Screen brightness dimmed to 40% (saves & restores on AC)
        * Keyboard backlight OFF (saves & restores on AC)
        * Stops Motrix (aria2c + sleep blocker) & localsearch-3 (restores on AC)
@@ -16,14 +16,14 @@ Modes:
   2. AC + Home Wi-Fi (low_power_ssids) -> low electricity cost, full plugged-in usability:
        * Intel Turbo OFF (no_turbo=1), min_perf_pct=18 (if writable)
        * powerprofilesctl = power-saver (platform_profile=low-power + EPP=power)
-       * pcie_aspm = powersave, vm.laptop_mode = 5 (if writable)
+       * pcie_aspm = powersave (if writable)
        * Restores brightness, keyboard backlight, Motrix, localsearch-3, Bluetooth
        * Calls handy-power-sync -> Handy enabled in CPU-only single-pass mode (0W dGPU)
        * (cosmic-auto-refresh handles 60 Hz automatically)
   3. AC + Non-Home Wi-Fi (Office / Institution) -> max performance:
        * Intel Turbo ON (no_turbo=0), min_perf_pct=50 (if writable)
        * powerprofilesctl = performance (platform_profile=performance + EPP=performance)
-       * pcie_aspm = default, vm.laptop_mode = 0 (if writable)
+       * pcie_aspm = default (if writable)
        * Restores brightness, keyboard backlight, Motrix, localsearch-3, Bluetooth
        * Calls handy-power-sync -> Handy enabled in GPU Vulkan turbo mode
        * (cosmic-auto-refresh handles 144 Hz automatically)
@@ -50,7 +50,6 @@ HWP_BOOST_PATH = Path("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost")
 EPP_GLOB_DIR = Path("/sys/devices/system/cpu")
 PCIE_ASPM_PATH = Path("/sys/module/pcie_aspm/parameters/policy")
 AUDIO_POWER_SAVE_PATH = Path("/sys/module/snd_hda_intel/parameters/power_save")
-LAPTOP_MODE_PATH = Path("/proc/sys/vm/laptop_mode")
 BACKLIGHT_DIR = Path("/sys/class/backlight/intel_backlight")
 KBD_LED_DIR = Path("/sys/class/leds/asus::kbd_backlight")
 
@@ -416,7 +415,6 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
         hwp_boost = "0"
         aspm = "powersupersave"
         audio_ps = "1"
-        laptop_mode = "5"
         reason = "on battery (max battery saving)"
     elif ssid and ssid in low_ssids:
         mode = "home-ac"
@@ -427,7 +425,6 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
         hwp_boost = "0"
         aspm = "powersave"
         audio_ps = "1"
-        laptop_mode = "5"
         reason = f"on AC + home low-power Wi-Fi ({ssid})"
     else:
         mode = "office-ac"
@@ -438,7 +435,6 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
         hwp_boost = "1"
         aspm = "default"
         audio_ps = "0"
-        laptop_mode = "0"
         reason = f"on AC + performance Wi-Fi ({ssid or 'none'})"
 
     if verbose:
@@ -451,7 +447,6 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
     write_sysfs_if_writable(HWP_BOOST_PATH, hwp_boost, "hwp_dynamic_boost", verbose=verbose)
     write_sysfs_if_writable(PCIE_ASPM_PATH, aspm, "pcie_aspm", verbose=verbose)
     write_sysfs_if_writable(AUDIO_POWER_SAVE_PATH, audio_ps, "snd_hda_intel.power_save", verbose=verbose)
-    write_sysfs_if_writable(LAPTOP_MODE_PATH, laptop_mode, "vm.laptop_mode", verbose=verbose)
     apply_battery_extras(on_battery=(mode == "battery"), cfg=cfg, verbose=verbose)
 
     # Sync Handy (disabled on battery, CPU-only on AC+home, GPU turbo on AC+office)
@@ -640,12 +635,12 @@ def main() -> int:
         epp_p = Path("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")
         epp = epp_p.read_text().strip() if epp_p.exists() else "n/a"
         aspm = PCIE_ASPM_PATH.read_text().strip() if PCIE_ASPM_PATH.exists() else "n/a"
-        lm = LAPTOP_MODE_PATH.read_text().strip() if LAPTOP_MODE_PATH.exists() else "n/a"
+        audio_ps = AUDIO_POWER_SAVE_PATH.read_text().strip() if AUDIO_POWER_SAVE_PATH.exists() else "n/a"
         print(f"Power:         {'AC' if ac else 'Battery'}")
         print(f"Wi-Fi:         {ssid or 'None'}")
         print(f"Profile / EPP: {profile} / {epp}")
         print(f"Turbo / Floor: {'ON' if cur else 'OFF' if cur is False else 'Unknown'} / min_perf_pct={min_perf}")
-        print(f"ASPM / Laptop: {aspm} / vm.laptop_mode={lm}")
+        print(f"ASPM / Audio:  {aspm} / snd_hda_intel.power_save={audio_ps}")
         print(f"CPU/Power Low-Power SSIDs: {cfg.get('low_power_ssids', [])}")
         print(f"Saved Restore State: {load_state()}")
         return 0

@@ -34,6 +34,16 @@ if lspci 2>/dev/null | grep -qi nvidia; then
   install -Dm644 "$ETC_SRC/modprobe.d/nvidia.conf" /etc/modprobe.d/nvidia.conf
 fi
 install -Dm644 "$ETC_SRC/systemd/system/powertop.service" /etc/systemd/system/powertop.service
+for u in fstrim paccache snapper-cleanup plocate-updatedb; do
+  if [ -f "$ETC_SRC/systemd/system/${u}.service.d/ac-only.conf" ]; then
+    install -Dm644 "$ETC_SRC/systemd/system/${u}.service.d/ac-only.conf" "/etc/systemd/system/${u}.service.d/ac-only.conf"
+  fi
+done
+# Switch CUPS from always-on daemon to socket/path on-demand activation (zero loss of printing)
+if systemctl list-unit-files 2>/dev/null | grep -q '^cups\.socket'; then
+  systemctl disable --now cups.service 2>/dev/null || true
+  systemctl enable --now cups.socket cups.path 2>/dev/null || true
+fi
 
 # Apply immediately where supported without reboot
 systemd-tmpfiles --create /etc/tmpfiles.d/intel-turbo.conf 2>/dev/null || true
