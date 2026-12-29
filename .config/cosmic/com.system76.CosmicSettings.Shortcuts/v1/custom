@@ -86,9 +86,9 @@
     (
         modifiers: [
             Ctrl,
-            Shift,
+            Alt,
         ],
-        key: "i",
+        key: "r",
         description: Some("Refine Typed Prompt (Global, preserves attachments)"),
     ): Spawn("sh -c \"$HOME/.local/bin/prompt-refine\""),
     (
