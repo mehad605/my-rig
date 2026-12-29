@@ -4,7 +4,7 @@ Refine typed prompt text in-place globally across desktop apps & browsers using 
 configured Google Gemini free-tier key (Theo Browne / T3 Code style), with:
   - Floating bottom-right GTK LayerShell status pill (zero focus steal):
       * Stays visible while Gemini is processing (live spinner + elapsed timer + context count)
-      * Hold Alt + drag with mouse to move anywhere (position persisted across runs)
+      * Hold Ctrl + Alt + drag with mouse to move anywhere (position persisted across runs)
       * Cancel button (✕) aborts the in-flight request immediately without pasting
       * Falls back to notify-send if GtkLayerShell is unavailable
   - Read-only multimodal context: images (<=4MB), audio (<=10MB), short videos (<=15MB),
@@ -543,7 +543,7 @@ def run_with_layer_shell_pill(
     lbl.set_name("pill-label")
     sub = Gtk.Label(label=f"{ctx_short} · 0.0s")
     sub.set_name("pill-sub")
-    sub.set_tooltip_text("Hold Alt + drag to move this indicator")
+    sub.set_tooltip_text("Hold Ctrl + Alt + drag to move this indicator")
 
     cancel_btn = Gtk.Button(label="✕")
     cancel_btn.set_name("cancel-btn")
@@ -557,7 +557,11 @@ def run_with_layer_shell_pill(
     win.add(ev_box)
 
     def on_press(_w, event):
-        if event.button == 1 and (event.state & Gdk.ModifierType.MOD1_MASK):
+        if (
+            event.button == 1
+            and (event.state & Gdk.ModifierType.CONTROL_MASK)
+            and (event.state & Gdk.ModifierType.MOD1_MASK)
+        ):
             state["dragging"] = True
             state["drag_rx"] = event.x_root
             state["drag_ry"] = event.y_root
