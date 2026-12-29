@@ -281,6 +281,7 @@ step_stow() {
     "$DOT/.local/bin/handy-power-sync" \
     "$DOT/.local/bin/handy-setup-apply" \
     "$DOT/.local/bin/handy-toggle" \
+    "$DOT/.local/bin/prompt-refine" \
     "$DOT/.local/bin/bt-volume-sync" \
     "$DOT/.local/bin/game-auto-gpu" \
     "$DOT/.local/bin/ludusavi-configure" \
