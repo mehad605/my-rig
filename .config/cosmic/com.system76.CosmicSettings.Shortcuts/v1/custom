@@ -86,9 +86,10 @@
     (
         modifiers: [
             Ctrl,
+            Shift,
         ],
         key: "i",
-        description: Some("Refine Typed Prompt (Gemini, preserves attachments)"),
+        description: Some("Refine Typed Prompt (Global, preserves attachments)"),
     ): Spawn("sh -c \"$HOME/.local/bin/prompt-refine\""),
     (
         modifiers: [
