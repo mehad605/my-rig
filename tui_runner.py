@@ -111,11 +111,12 @@ def read_net_rx_bytes() -> int:
 
 # Weighted steps (key, display title, relative time weight)
 BASE_STEPS: List[Tuple[str, str, int]] = [
-    ("packages",        "Packages, Fastest Mirrors & Parallel Downloads", 45),
+    ("packages",        "Packages, Fastest Mirrors & Parallel Downloads", 42),
     ("stow",            "Link Home Configs via GNU Stow",                5),
-    ("parallel_assets", "Parallel Fetch (Icons, Upscaler, Wallpapers, Ext)", 28),
-    ("etc_configs",     "System /etc/ Power, Mouse, Turbo & Brave Policies", 8),
-    ("sys_services",    "Enable System Services & Timers",               7),
+    ("parallel_assets", "Parallel Fetch (Icons, Upscaler, Wallpapers, Ext)", 26),
+    ("etc_configs",     "System /etc/ Power, Mouse, Turbo & Brave Policies", 7),
+    ("sys_services",    "Enable System Services & Timers",               6),
+    ("hibernate",       "Btrfs Swapfile & 30m Suspend-Then-Hibernate",   7),
     ("user_and_brave",  "Enable User Services & Apply Brave Defaults",   7),
 ]
 GAMING_STEP: Tuple[str, str, int] = ("gaming", "Gamer Setup (Steam, Heroic, Faugus, Proton, MangoHud, Ludusavi)", 22)

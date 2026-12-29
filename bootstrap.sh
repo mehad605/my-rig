@@ -355,6 +355,12 @@ step_sys_services() {
   fi
 }
 
+step_hibernate() {
+  if [ -x "$DOT/system/apply-power-root.sh" ]; then
+    sudo bash "$DOT/system/apply-power-root.sh" || true
+  fi
+}
+
 step_user_services() {
   systemctl --user daemon-reload
   mapfile -t uunits < <(expected_user_units)
@@ -522,6 +528,7 @@ if [ -n "$RUN_SINGLE_STEP" ]; then
     parallel_assets) step_parallel_assets ;;
     etc_configs)     step_etc_configs ;;
     sys_services)    step_sys_services ;;
+    hibernate)       step_hibernate ;;
     user_and_brave)  step_user_services; step_brave_config ;;
     gaming)          step_gaming ;;
     *) echo "Unknown step: $RUN_SINGLE_STEP" >&2; exit 1 ;;
@@ -580,6 +587,20 @@ if [ "$NO_TUI" -eq 0 ] && [ -t 1 ] && [ -x "$DOT/tui_runner.py" ] && command -v 
 fi
 
 # Plain-text fallback (--no-tui or non-interactive pipe)
+# Persist full session log so any issue can be diagnosed later
+LOG_FILE="$STATE_DIR/bootstrap.log"
+exec > >(tee -a "$LOG_FILE") 2>&1
+echo "=== bootstrap.sh plain-text run started $(date -Iseconds) ==="
+
+# Authenticate sudo once upfront and keep credential alive so unattended runs never stall
+if [ -t 0 ] && command -v sudo >/dev/null 2>&1; then
+  echo "==> Authenticating sudo once upfront (you can walk away afterward)..."
+  sudo -v
+  ( while true; do sleep 50; sudo -n true 2>/dev/null || exit; done ) &
+  SUDO_KEEPALIVE_PID=$!
+  trap 'kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true' EXIT
+fi
+
 run_step() {
   local key="$1"
   local label="$2"
@@ -599,17 +620,18 @@ step_user_and_brave() {
   step_brave_config
 }
 
-run_step "packages"        "1/6 Packages, fastest mirrors & parallel downloads" step_packages
-run_step "stow"            "2/6 Stowing user configs into $HOME"               step_stow
-run_step "parallel_assets" "3/6 Parallel asset fetch (icons, upscaler, wallpapers, GitHub extensions)" step_parallel_assets
-run_step "etc_configs"     "4/6 Installing /etc/ power, mouse, turbo, journald, Btrfs & Brave policies" step_etc_configs
-run_step "sys_services"    "5/6 Enabling system services & timers"             step_sys_services
-run_step "user_and_brave"  "6/6 Enabling user services, timers & Brave defaults" step_user_and_brave
+run_step "packages"        "1/7 Packages, fastest mirrors & parallel downloads" step_packages
+run_step "stow"            "2/7 Stowing user configs into $HOME"               step_stow
+run_step "parallel_assets" "3/7 Parallel asset fetch (icons, upscaler, wallpapers, GitHub extensions)" step_parallel_assets
+run_step "etc_configs"     "4/7 Installing /etc/ power, mouse, turbo, journald, Btrfs & Brave policies" step_etc_configs
+run_step "sys_services"    "5/7 Enabling system services & timers"             step_sys_services
+run_step "hibernate"       "6/7 Btrfs swapfile & 30m suspend-then-hibernate (GRUB)" step_hibernate
+run_step "user_and_brave"  "7/7 Enabling user services, timers & Brave defaults" step_user_and_brave
 if [ "$ENABLE_GAMING" = "yes" ]; then
-  run_step "gaming"        "7/7 Optional Gamer Setup (Steam, Heroic, Faugus, Proton-CachyOS, Gamescope, MangoHud, Ludusavi)" step_gaming
+  run_step "gaming"        "8/8 Optional Gamer Setup (Steam, Heroic, Faugus, Proton-CachyOS, Gamescope, MangoHud, Ludusavi)" step_gaming
 fi
 
 state_mark_done "__completed__"
 echo ""
-echo "==> Done! Checkpoint saved. Re-running bootstrap.sh will now only check for drift."
+echo "==> Done! Checkpoint saved (log: $LOG_FILE). Re-running bootstrap.sh will now only check for drift."
 echo "    Run 'system-explain' anytime to verify every active optimization."

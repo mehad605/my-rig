@@ -42,7 +42,7 @@ Write-Host "==> Windows Safe Cache Cleaner $(if ($DryRun) {'(DRY RUN)'})" -Foreg
 Remove-OldFiles -Path $env:TEMP -Days 7 -Label "User Temp"
 Remove-OldFiles -Path "$env:SystemRoot\Temp" -Days 7 -Label "Windows Temp"
 
-# 2. Stale developer caches older than 30 days (safe to re-download)
+# 2. Stale developer caches (safe to re-download; never touches active Handy models)
 Remove-OldFiles -Path "$env:USERPROFILE\.gradle\caches" -Days 30 -Label "Gradle Caches"
 Remove-OldFiles -Path "$env:USERPROFILE\.gradle\wrapper\dists" -Days 45 -Label "Stale Gradle Wrappers"
 Remove-OldFiles -Path "$env:USERPROFILE\.m2\repository" -Days 60 -Label "Maven Cache"
@@ -50,12 +50,67 @@ Remove-OldFiles -Path "$env:LOCALAPPDATA\npm-cache" -Days 30 -Label "npm Cache"
 Remove-OldFiles -Path "$env:LOCALAPPDATA\pip\Cache" -Days 30 -Label "pip Cache"
 Remove-OldFiles -Path "$env:LOCALAPPDATA\uv\cache" -Days 30 -Label "uv Cache"
 Remove-OldFiles -Path "$env:USERPROFILE\.cargo\registry\cache" -Days 45 -Label "Cargo Registry Cache"
+Remove-OldFiles -Path "$env:USERPROFILE\.t3\userdata\logs" -Days 14 -Label "T3 Code Logs"
 
-# 3. Brave HTTP Cache_Data ONLY if > 500 MB (never touches logins/cookies/bookmarks)
+# Duplicate Gradle -all dists when -bin exists for the same version
+$GradleDists = "$env:USERPROFILE\.gradle\wrapper\dists"
+if (Test-Path $GradleDists) {
+    Get-ChildItem -Path $GradleDists -Directory -Filter "*-all" | ForEach-Object {
+        $binTwin = Join-Path $GradleDists ($_.Name -replace "-all$", "-bin")
+        if (Test-Path $binTwin) {
+            $sz = (Get-ChildItem $_.FullName -Recurse -File -Force | Measure-Object Length -Sum).Sum
+            if (-not $sz) { $sz = 0 }
+            $mb = [math]::Round($sz / 1MB, 1)
+            if ($DryRun) {
+                Write-Host "  [DRY-RUN] Duplicate Gradle $($_.Name): would free $mb MB" -ForegroundColor Yellow
+            } else {
+                Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                Write-Host "  [CLEANED] Duplicate Gradle $($_.Name): freed $mb MB" -ForegroundColor Green
+            }
+            $TotalFreed += $sz
+        }
+    }
+}
+
+# HuggingFace hub cache (>7d), skipping Handy active model repos
+$HfHub = "$env:USERPROFILE\.cache\huggingface\hub"
+if (Test-Path $HfHub) {
+    Get-ChildItem -Path $HfHub -Directory | Where-Object { $_.Name -notlike "models--handy-computer--*" } | ForEach-Object {
+        Remove-OldFiles -Path $_.FullName -Days 7 -Label "HF Cache ($($_.Name))"
+    }
+}
+
+# Old Antigravity temporary scratch folders (>30d; NEVER touches conversations/)
+$AgProviders = "$env:USERPROFILE\.t3\userdata\providers\antigravity"
+if (Test-Path $AgProviders) {
+    $cutoff = (Get-Date).AddDays(-30)
+    Get-ChildItem -Path $AgProviders -Directory -Filter "scratch" -Recurse -Depth 5 | Where-Object {
+        $_.FullName -like "*\antigravity-acp\brain\*\scratch"
+    } | ForEach-Object {
+        $newest = (Get-ChildItem $_.FullName -Recurse -File -Force | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
+        if (-not $newest) { $newest = $_.LastWriteTime }
+        if ($newest -lt $cutoff) {
+            $sz = (Get-ChildItem $_.FullName -Recurse -File -Force | Measure-Object Length -Sum).Sum
+            if (-not $sz) { $sz = 0 }
+            if ($sz -gt 0) {
+                $mb = [math]::Round($sz / 1MB, 1)
+                if ($DryRun) {
+                    Write-Host "  [DRY-RUN] Agent scratch (>30d): would free $mb MB" -ForegroundColor Yellow
+                } else {
+                    Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                    Write-Host "  [CLEANED] Agent scratch (>30d): freed $mb MB" -ForegroundColor Green
+                }
+                $TotalFreed += $sz
+            }
+        }
+    }
+}
+
+# 3. Brave HTTP Cache_Data ONLY if > 1 GB (never touches logins/cookies/bookmarks)
 $BraveCache = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\Default\Cache\Cache_Data"
 if ((Test-Path $BraveCache) -and -not (Get-Process brave -ErrorAction SilentlyContinue)) {
     $bSize = (Get-ChildItem $BraveCache -Recurse -File | Measure-Object Length -Sum).Sum
-    if ($bSize -gt 500MB) {
+    if ($bSize -gt 1000MB) {
         $mb = [math]::Round($bSize / 1MB, 1)
         if ($DryRun) {
             Write-Host "  [DRY-RUN] Brave HTTP Cache: would free $mb MB" -ForegroundColor Yellow

@@ -356,6 +356,19 @@ function Step-BraveDefaults {
     Write-Host "  Applied sanitized Brave UI, Energy Saver & Shields adblock defaults"
 }
 
+function Set-PowerCfgSafe {
+    param([string]$Mode, [string]$Sub, [string]$Setting, [int]$Value, [string]$Label)
+    try {
+        if ($Mode -eq "dc") {
+            powercfg /setdcvalueindex SCHEME_CURRENT $Sub $Setting $Value 2>$null | Out-Null
+        } else {
+            powercfg /setacvalueindex SCHEME_CURRENT $Sub $Setting $Value 2>$null | Out-Null
+        }
+    } catch {
+        Write-Verbose "Skipped $Label ($Mode): $_"
+    }
+}
+
 function Step-RuntimeAndPower {
     $GradleDir = Join-Path $env:USERPROFILE ".gradle"
     New-Item -ItemType Directory -Path $GradleDir -Force | Out-Null
@@ -363,12 +376,39 @@ function Step-RuntimeAndPower {
     [Environment]::SetEnvironmentVariable("UV_PYTHON_PREFERENCE", "system", "User")
 
     try {
-        powercfg /setdcvalueindex SCHEME_CURRENT 54533251-82be-4824-96c1-47b60b740d00 be337238-0d82-4146-a960-4f3749d470c7 0 | Out-Null
-        powercfg /setacvalueindex SCHEME_CURRENT 54533251-82be-4824-96c1-47b60b740d00 be337238-0d82-4146-a960-4f3749d470c7 2 | Out-Null
-        powercfg /setactive SCHEME_CURRENT | Out-Null
-        Write-Host "  Applied Gradle single-JDK, uv system-Python, and Battery CPU Turbo OFF."
+        # Enable hibernation (near-0% drain over days closed)
+        powercfg /hibernate on 2>$null | Out-Null
+
+        # CPU Turbo Boost: OFF on battery, Aggressive (2) on AC
+        Set-PowerCfgSafe "dc" "54533251-82be-4824-96c1-47b60b740d00" "be337238-0d82-4146-a960-4f3749d470c7" 0 "CPU Boost"
+        Set-PowerCfgSafe "ac" "54533251-82be-4824-96c1-47b60b740d00" "be337238-0d82-4146-a960-4f3749d470c7" 2 "CPU Boost"
+
+        # CPU Energy Performance Preference (PERFEPP): 100 (max efficiency) on DC, 0 (max perf) on AC
+        Set-PowerCfgSafe "dc" "54533251-82be-4824-96c1-47b60b740d00" "36687f9e-e3a5-4dbf-b1dc-15eb381c6863" 100 "CPU EPP"
+        Set-PowerCfgSafe "ac" "54533251-82be-4824-96c1-47b60b740d00" "36687f9e-e3a5-4dbf-b1dc-15eb381c6863" 0 "CPU EPP"
+
+        # Sleep -> Hibernate after 30 min (1800s) on battery (mirrors CachyOS suspend-then-hibernate)
+        Set-PowerCfgSafe "dc" "238c9fa8-0aad-41ed-83f4-97be242c8f20" "9d7815a6-7ee4-497e-8888-515a05f02364" 1800 "Hibernate After"
+        Set-PowerCfgSafe "ac" "238c9fa8-0aad-41ed-83f4-97be242c8f20" "9d7815a6-7ee4-497e-8888-515a05f02364" 0 "Hibernate After"
+
+        # PCIe Link State Power Management (ASPM): 2 (max savings) on DC, 0 (off) on AC
+        Set-PowerCfgSafe "dc" "501a4d13-42af-4429-9fd1-a8218c268e20" "ee12f906-d277-404b-b6da-e5fa1a576df5" 2 "PCIe ASPM"
+        Set-PowerCfgSafe "ac" "501a4d13-42af-4429-9fd1-a8218c268e20" "ee12f906-d277-404b-b6da-e5fa1a576df5" 0 "PCIe ASPM"
+
+        # Wireless Adapter Power Saving: 3 (max savings) on DC, 0 (max perf) on AC
+        Set-PowerCfgSafe "dc" "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1" "12bbebe6-58d6-4636-95bb-3217ef867c1a" 3 "Wi-Fi Power Save"
+        Set-PowerCfgSafe "ac" "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1" "12bbebe6-58d6-4636-95bb-3217ef867c1a" 0 "Wi-Fi Power Save"
+
+        # USB Selective Suspend: enabled on DC
+        Set-PowerCfgSafe "dc" "2a737441-1930-4402-8d77-b2bebba308a3" "48e6b7a6-50f5-4782-a5d4-53bb8f07e223" 1 "USB Suspend"
+
+        # Display brightness on battery: 40%
+        Set-PowerCfgSafe "dc" "7516b95f-f776-4464-8c53-06167f40cc99" "aded5e82-b909-4619-9949-f5d71bc0bcb7" 40 "DC Brightness"
+
+        powercfg /setactive SCHEME_CURRENT 2>$null | Out-Null
+        Write-Host "  Applied Gradle single-JDK, uv system-Python, and full native DC/AC powercfg profile."
     } catch {
-        Write-Warning "Could not update powercfg boost mode: $_"
+        Write-Warning "Could not update powercfg profile: $_"
     }
 }
 
@@ -390,10 +430,10 @@ function Step-ProfileAndCleaner {
     try {
         $CleanScript = Join-Path $ScriptsDir "clean-system.ps1"
         $Action   = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$CleanScript`""
-        $Trigger  = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 2:00PM
+        $Trigger  = New-ScheduledTaskTrigger -Daily -At 2:00PM
         $Settings = New-ScheduledTaskSettingsSet -DisallowDemandStart:$false -StartWhenAvailable -DontStopIfGoingOnBatteries:$false -DisallowStartIfOnBatteries
-        Register-ScheduledTask -TaskName "DotfilesWeeklyClean" -Action $Action -Trigger $Trigger -Settings $Settings -Description "Weekly safe cache cleaner from my-rig (AC-only)" -Force | Out-Null
-        Write-Host "  Installed PowerShell profile & AC-only weekly cleaner task."
+        Register-ScheduledTask -TaskName "DotfilesWeeklyClean" -Action $Action -Trigger $Trigger -Settings $Settings -Description "Daily safe cache cleaner from my-rig (AC-only)" -Force | Out-Null
+        Write-Host "  Installed PowerShell profile & AC-only daily cleaner task."
     } catch {
         Write-Warning "Could not register scheduled task (try running elevated): $_"
     }
@@ -607,20 +647,28 @@ function Invoke-CheckpointedStep([string]$Key, [string]$Label, [scriptblock]$Bod
     Render-WinTui "Completed: $Label"
 }
 
+$LogDir = Join-Path $env:LOCALAPPDATA "dotfiles-scripts"
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+$LogFile = Join-Path $LogDir ("bootstrap-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")
+try { Start-Transcript -Path $LogFile -Append -ErrorAction SilentlyContinue | Out-Null } catch {}
+
 try {
     Render-WinTui "Initialized my-rig Windows Bootstrap (Admin: $IsAdmin)"
     Invoke-CheckpointedStep "apps"            "1/6 Fast winget setup & missing curated apps"         { Step-InstallApps }
     Invoke-CheckpointedStep "brave_policies"  "2/6 Brave debloat, Energy Saver & Web Store policies" { Step-BravePolicies }
     Invoke-CheckpointedStep "parallel_repos"  "3/6 Parallel GitHub Brave extensions & wallpapers"    { Step-ParallelRepos }
     Invoke-CheckpointedStep "brave_defaults"  "4/6 Sanitized Brave UI & adblock defaults"            { Step-BraveDefaults }
-    Invoke-CheckpointedStep "runtime_power"   "5/6 Gradle single-JDK, uv & Battery CPU Turbo OFF"    { Step-RuntimeAndPower }
-    Invoke-CheckpointedStep "profile_cleaner" "6/6 PowerShell live profile, cleaner task & privacy"  { Step-ProfileAndCleaner; Step-Privacy }
+    Invoke-CheckpointedStep "runtime_power"   "5/6 Gradle, uv & full DC/AC powercfg profile"         { Step-RuntimeAndPower }
+    Invoke-CheckpointedStep "profile_cleaner" "6/6 PowerShell live profile, daily cleaner & privacy" { Step-ProfileAndCleaner; Step-Privacy }
 
     Set-StepDone "__completed__"
     Render-WinTui "All setup steps finished cleanly!"
     Write-Host "`n==> Windows Bootstrap Complete! Checkpoint saved (re-runs will only check for drift)." -ForegroundColor Green
+    Write-Host "    Log saved to: $LogFile" -ForegroundColor Gray
     Write-Host "    Commands in new terminals: clean-preview, clean-system, runtime-audit, privacy-audit" -ForegroundColor Gray
 } catch {
-    Write-Warning "Paused/interrupted — completed steps are saved in $StateFile. Re-run bootstrap.ps1 to resume."
+    Write-Warning "Paused/interrupted — completed steps are saved in $StateFile. Log: $LogFile. Re-run bootstrap.ps1 to resume."
     throw
+} finally {
+    try { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null } catch {}
 }
