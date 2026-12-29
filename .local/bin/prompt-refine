@@ -216,7 +216,62 @@ def _is_sensitive_path(p_str: str) -> bool:
     return any(tok in low for tok in SENSITIVE_PATTERNS)
 
 
-def build_multimodal_parts(text: str, extra_refs: List[str]) -> Tuple[List[dict], List[str]]:
+def _resolve_recent_pasted_images(chip_count: int, already_have: int) -> Tuple[List[dict], List[str]]:
+    """When inline HTML chips have no data:/file:// URI (e.g. T3 Code 'image.png' chip),
+    read recent pending T3 attachments (<=10 min old) or latest cliphist image read-only."""
+    need = max(0, min(MAX_ATTACHMENTS - already_have, chip_count))
+    if need <= 0:
+        return [], []
+    parts: List[dict] = []
+    labels: List[str] = []
+    now = time.time()
+
+    # 1. Check T3 Code's attachments dir (prefer pending-* pasted images <= 10 min old)
+    att_dir = Path.home() / ".t3/userdata/attachments"
+    if att_dir.is_dir():
+        cands = []
+        for p in att_dir.iterdir():
+            if not p.is_file() or p.suffix.lower() not in IMG_EXTS:
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if (now - st.st_mtime) <= 600 and st.st_size <= MAX_IMAGE_BYTES:
+                cands.append((0 if p.name.startswith("pending-") else 1, -st.st_mtime, p))
+        cands.sort()
+        for _, _, p in cands[:need]:
+            try:
+                mime = mimetypes.guess_type(p.name)[0] or "image/png"
+                b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+                parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+                labels.append(f"pasted:{p.name[:24]}")
+            except OSError:
+                continue
+        if parts:
+            return parts, labels
+
+    # 2. Fallback: latest binary image in cliphist (most recent clipboard screenshot)
+    if shutil.which("cliphist"):
+        try:
+            out = subprocess.check_output(["cliphist", "list"], stderr=subprocess.DEVNULL, timeout=2)
+            for raw_ln in out.splitlines()[:15]:
+                ln = raw_ln.decode("utf-8", errors="ignore")
+                if "\t[[ binary data " in ln and any(x in ln.lower() for x in ("png", "jpg", "jpeg", "webp")):
+                    cid = ln.split("\t", 1)[0]
+                    data = subprocess.check_output(["cliphist", "decode", cid], stderr=subprocess.DEVNULL, timeout=2)
+                    if 0 < len(data) <= MAX_IMAGE_BYTES:
+                        ext = "jpeg" if "jp" in ln.lower() else ("webp" if "webp" in ln.lower() else "png")
+                        b64 = base64.b64encode(data).decode("ascii")
+                        parts.append({"inline_data": {"mime_type": f"image/{ext}", "data": b64}})
+                        labels.append("cliphist:image")
+                        break
+        except Exception:
+            pass
+    return parts, labels
+
+
+def build_multimodal_parts(text: str, extra_refs: List[str], chip_count: int = 0) -> Tuple[List[dict], List[str]]:
     """Collect read-only Gemini parts for referenced images/audio/video/text files."""
     parts: List[dict] = []
     labels: List[str] = []
@@ -285,6 +340,13 @@ def build_multimodal_parts(text: str, extra_refs: List[str]) -> Tuple[List[dict]
                 labels.append(f"file:{p.name}")
         except OSError:
             continue
+
+    # If inline chips existed without explicit URIs/paths (e.g. T3 pasted screenshot chips),
+    # grab recent pending T3 attachment / latest cliphist image read-only!
+    if chip_count > 0 and not any(lbl.startswith("image:") or lbl == "image" for lbl in labels):
+        rp, rl = _resolve_recent_pasted_images(chip_count, len(labels))
+        parts.extend(rp)
+        labels.extend(rl)
 
     return parts, labels
 
@@ -384,9 +446,9 @@ def main() -> int:
         return 0
 
     yd_env = _ydotool_env()
-    # Wait for Ctrl+Alt+R release & explicitly release Ctrl/Shift/Alt
-    time.sleep(0.32)
-    _yd_key(yd_env, "42:0", "54:0", "29:0", "97:0", "56:0", "100:0")
+    # Wait for Super+; release & explicitly release Super/Ctrl/Shift/Alt
+    time.sleep(0.28)
+    _yd_key(yd_env, "125:0", "126:0", "42:0", "54:0", "29:0", "97:0", "56:0", "100:0")
     time.sleep(0.05)
 
     # Snapshot clipboard BEFORE copying (NEVER read stale PRIMARY selection!)
@@ -423,11 +485,19 @@ def main() -> int:
             chips = parsed_chips
 
     if not text.strip():
-        notify("Prompt Refine", "Nothing to refine — select text or focus an input box.", "low", 2000)
+        if used_select_all:
+            _yd_key(yd_env, "106:1", "106:0")
+        notify("Prompt Refine", "Nothing to refine — focus an input box first.", "low", 2000)
         return 0
 
-    # 3. Collect read-only multimodal context (images/audio/short video/text files)
-    extra_parts, ctx_labels = build_multimodal_parts(text, media_refs)
+    # Guard: if Ctrl+A accidentally grabbed an entire webpage (>4000 chars), deselect & abort!
+    if used_select_all and len(text) > 4000:
+        _yd_key(yd_env, "106:1", "106:0")
+        notify("Prompt Refine", "Focus an input box (aborted — selection looked like a full page).", "low", 2800)
+        return 0
+
+    # 3. Collect read-only multimodal context (incl. recent pasted T3 / cliphist screenshots!)
+    extra_parts, ctx_labels = build_multimodal_parts(text, media_refs, chip_count=len(chips))
     status_body = f"Context: {', '.join(ctx_labels)}" if ctx_labels else "Text only (Gemini Flash-Lite)"
     nid = notify("✨ Refining prompt…", status_body, "low", 15000)
 

@@ -85,10 +85,9 @@
     ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle\""),
     (
         modifiers: [
-            Ctrl,
-            Alt,
+            Super,
         ],
-        key: "r",
+        key: "semicolon",
         description: Some("Refine Typed Prompt (Global, preserves attachments)"),
     ): Spawn("sh -c \"$HOME/.local/bin/prompt-refine\""),
     (
