@@ -73,8 +73,15 @@
             Ctrl,
         ],
         key: "space",
-        description: Some("Handy Voice Dictation (Toggle)"),
+        description: Some("Handy Voice Dictation (Raw Toggle)"),
     ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle\""),
+    (
+        modifiers: [
+            Alt,
+        ],
+        key: "space",
+        description: Some("Handy Voice Dictation (AI Refined Prompt)"),
+    ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle --post-process\""),
     (
         modifiers: [
             Ctrl,

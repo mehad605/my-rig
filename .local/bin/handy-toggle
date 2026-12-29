@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# COSMIC Wayland Alt+Space toggle for Handy:
-#   - On Battery -> blocked with desktop notification (unless HANDY_ALLOW_BATTERY=1)
-#   - If Handy is already running -> sends --toggle-transcription instantly
-#   - If Handy isn't running yet -> launches it hidden, waits briefly for IPC, then starts recording
+# COSMIC Wayland toggle for Handy:
+#   handy-toggle                  -> Ctrl+Space: fast raw dictation (--toggle-transcription)
+#   handy-toggle --post-process   -> Alt+Space:  AI-refined prompt (--toggle-post-process)
+# On Battery -> blocked with desktop notification (unless HANDY_ALLOW_BATTERY=1)
 set -euo pipefail
 
 HANDY_BIN="$HOME/.local/bin/handy"
 [ -x "$HANDY_BIN" ] || exit 1
+
+MODE_FLAG="--toggle-transcription"
+if [ "${1:-}" = "--post-process" ] || [ "${1:-}" = "--refined" ]; then
+  MODE_FLAG="--toggle-post-process"
+fi
 
 if [ "${HANDY_ALLOW_BATTERY:-0}" != "1" ]; then
   for ps in /sys/class/power_supply/*; do
@@ -24,14 +29,14 @@ if [ "${HANDY_ALLOW_BATTERY:-0}" != "1" ]; then
 fi
 
 if pgrep -x handy >/dev/null 2>&1; then
-  exec "$HANDY_BIN" --toggle-transcription
+  exec "$HANDY_BIN" "$MODE_FLAG"
 fi
 
 setsid -f "$HANDY_BIN" --start-hidden </dev/null >/dev/null 2>&1
 for _ in $(seq 1 30); do
   if pgrep -x handy >/dev/null 2>&1; then
     sleep 0.6
-    exec "$HANDY_BIN" --toggle-transcription
+    exec "$HANDY_BIN" "$MODE_FLAG"
   fi
   sleep 0.1
 done
