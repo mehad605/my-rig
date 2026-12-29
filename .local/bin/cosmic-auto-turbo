@@ -124,6 +124,7 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
 
 
 def watch_loop() -> None:
+    last_state = (is_on_ac(), get_active_ssid())
     evaluate_and_apply(verbose=True)
     procs = []
     for cmd in (["upower", "--monitor"], ["nmcli", "monitor"]):
@@ -155,7 +156,10 @@ def watch_loop() -> None:
             now = time.monotonic()
             if changed and (now - last_run) > 0.8:
                 time.sleep(0.4)
-                evaluate_and_apply(verbose=True)
+                cur_state = (is_on_ac(), get_active_ssid())
+                if cur_state != last_state:
+                    last_state = cur_state
+                    evaluate_and_apply(verbose=True)
                 last_run = time.monotonic()
     finally:
         for p in procs:

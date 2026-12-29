@@ -174,7 +174,7 @@ rec-shrink video.mp4             # General high-efficiency HEVC shrink (CQP 26)
 
 - **System-Wide Voice Dictation (`Ctrl + Space` — Handy):**
   - Press **`Ctrl + Space`** anywhere (Brave, T3 Code, Obsidian, Discord, VS Code) to start recording with a native Wayland `gtk-layer-shell` **live streaming bottom pill** (`HANDY_GDK_BACKEND=wayland`), and press **`Ctrl + Space`** again to stop, transcribe locally, copy to clipboard, and auto-paste into the focused input box via `handy-paste` (`wl-copy` + `ydotool` `Ctrl+V`).
-  - **Smart Power-Aware GPU/CPU Switching (`handy-power-sync`):** Automatically runs on **NVIDIA GTX 1650 Vulkan (~330 ms / 38× real-time, `min5` warm cache)** when plugged in (AC) on non-home Wi-Fi, and immediately switches to **efficient CPU mode (`min2` unload, 0 W dGPU RTD3 sleep)** the moment you unplug onto battery or join a Home Wi-Fi! Check anytime with `handy-power-sync --status`.
+  - **Smart Power-Aware GPU/CPU Switching (`handy-power-sync`):** Automatically runs on **NVIDIA GTX 1650 Vulkan (~200 ms / 29–32× real-time, `live` streaming overlay, `min5` warm cache)** when plugged in (AC) on non-home Wi-Fi, and immediately switches to **battery-saver CPU mode (`minimal` single-pass overlay, `OMP_NUM_THREADS=4` physical-core pinning, `min2` unload, 0 W dGPU RTD3 sleep, Mesa-only UI EGL)** the moment you unplug onto battery or join a Home Wi-Fi! Check anytime with `handy-power-sync --status`.
   - **Zero-Touch Portable Setup:** `handy-setup` / `bootstrap.sh` automatically installs Handy, downloads & SHA-256 verifies `parakeet-unified-en-0.6b-Q8_0.gguf` into HuggingFace cache (reusing T3 Code's local copy if present), skips onboarding, pins the laptop built-in mic (`Built-in Audio Analog Stereo` — 0 s BT lag & no volume OSD popup), and configures all 5 AI prompt presets.
   - **Swap Speech Models Anytime:** Open **`handy`** (or click tray icon) → **Models** → 1-click download/switch between **Parakeet**, **Whisper**, **Moonshine**, etc.
   - **Optional Multi-Prompt AI Rewrite (ChatGPT / Gemini / Groq / Ollama):** Open **`handy`** → **Post Processing** → turn ON, pick **OpenAI (ChatGPT)** or **Google Gemini** (`https://generativelanguage.googleapis.com/v1beta/openai`), paste your API key once, and switch anytime between your 5 pre-loaded system prompts (*Clean Dictation*, *Concise Chat*, *Coding / AI Prompt*, *Professional Email*, *Bullet Points*) or add your own!
@@ -203,7 +203,7 @@ rec-shrink video.mp4             # General high-efficiency HEVC shrink (CQP 26)
 | **Intel CPU Turbo Boost** | **Always OFF** (`≤2.3 GHz`) | **ON** (`up to 4.5 GHz`) | **OFF** (if in `add-wifi-cpu` list) |
 | **ASUS / ACPI Profile** | **`LowPower`** (`EPP=power`) | **`Performance`** (`EPP=performance`) | `Performance` |
 | **NVIDIA GTX 1650** | **`suspended` (~0 W)** *(HDMI unplugged)* | Active if HDMI/game/Handy GPU uses it; else `suspended` | Same |
-| **Handy Voice ASR (`Ctrl + Space`)** | **Efficient CPU (`min2` unload, 0 W dGPU)** | **GTX 1650 Vulkan (~38× RT, `min5` warm)** | **Efficient CPU (`min2` unload)** |
+| **Handy Voice ASR (`Ctrl + Space`)** | **CPU (`minimal` single-pass, `OMP=4`, 0 W dGPU)** | **GTX 1650 Vulkan (~30× RT, `live` overlay, `min5` warm)** | **CPU (`minimal` single-pass, `min2` unload)** |
 | **Battery Charge Limit** | — | Stops charging at **`80%`** (`asusd`) | Stops at **`80%`** |
 | **Weekly Auto-Cleaner** | **Skipped on battery** | Runs weekly on AC only | Runs weekly on AC only |
 

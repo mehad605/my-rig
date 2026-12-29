@@ -275,6 +275,13 @@ step_stow() {
     "$DOT/.local/bin/system-explain" \
     "$DOT/.local/bin/add-wifi" \
     "$DOT/.local/bin/add-wifi-cpu" \
+    "$DOT/.local/bin/handy" \
+    "$DOT/.local/bin/handy-lang" \
+    "$DOT/.local/bin/handy-paste" \
+    "$DOT/.local/bin/handy-power-sync" \
+    "$DOT/.local/bin/handy-setup-apply" \
+    "$DOT/.local/bin/handy-toggle" \
+    "$DOT/.local/bin/bt-volume-sync" \
     "$DOT/.local/bin/game-auto-gpu" \
     "$DOT/.local/bin/ludusavi-configure" \
     "$DOT/install-gaming.sh" \

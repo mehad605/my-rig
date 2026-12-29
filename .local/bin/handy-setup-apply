@@ -38,6 +38,25 @@ DEFAULT_MODEL_REV = "7e948f21b7bdbac698d3318db9d350f1096f3b6c"
 DEFAULT_MODEL_FILE = "parakeet-unified-en-0.6b-Q8_0.gguf"
 DEFAULT_MODEL_SHA256 = "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795"
 
+BN_CUSTOM_MODELS = [
+    {
+        "id": "bangla-fastconformer-ctc-116m-Q8_0",
+        "label": "Bangla FastConformer CTC 116M",
+        "filename": "bangla-fastconformer-ctc-116m-Q8_0.gguf",
+        "url": "https://huggingface.co/omnixima/bangla-fastconformer-ctc-116m-gguf/resolve/main/bangla-fastconformer-ctc-116m-Q8_0.gguf",
+        "sha256": "6c44814bca3872b4d89de21d7ca68f0e418520f23c9b62d857fbce541e99cc42",
+        "min_bytes": 100_000_000,
+    },
+    {
+        "id": "Qwen3-ASR-0.6B-Bengali-Q8_0",
+        "label": "Qwen3-ASR 0.6B Bengali",
+        "filename": "Qwen3-ASR-0.6B-Bengali-Q8_0.gguf",
+        "url": "https://huggingface.co/sheikhmufrad/Qwen3-ASR-0.6B-Bengali-GGUF/resolve/main/Qwen3-ASR-0.6B-Bengali-Q8_0.gguf",
+        "sha256": "908175e58af8184eae84c7da45b878d28fff2a370491dfd53c02b81c79cb42b6",
+        "min_bytes": 700_000_000,
+    },
+]
+
 CURATED_PROMPTS = [
     {
         "id": "default_improve_transcriptions",
@@ -235,6 +254,38 @@ def ensure_model_downloaded() -> bool:
     return True
 
 
+def ensure_bn_models_downloaded() -> bool:
+    """Pre-download both non-Whisper Bangla GGUF models into Handy's custom models directory
+    (~/.local/share/com.pais.handy/models/) with SHA-256 verification."""
+    models_dir = DATA_DIR / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    ok = True
+    for m in BN_CUSTOM_MODELS:
+        dst = models_dir / m["filename"]
+        if dst.exists() and dst.stat().st_size >= m["min_bytes"]:
+            print(f"==> Bangla model already installed: {m['filename']}")
+            continue
+
+        tmp = models_dir / f"{m['filename']}.tmp"
+        print(f"==> Downloading {m['label']} ({m['filename']}) from HuggingFace...")
+        subprocess.check_call(["curl", "-fSL", "--progress-bar", "-o", str(tmp), m["url"]])
+
+        h = hashlib.sha256()
+        with tmp.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+        if digest != m["sha256"]:
+            tmp.unlink(missing_ok=True)
+            print(f"SHA-256 mismatch for {m['filename']}: expected {m['sha256']}, got {digest}", file=sys.stderr)
+            ok = False
+            continue
+
+        os.replace(tmp, dst)
+        print(f"==> Installed verified Bangla model: {dst}")
+    return ok
+
+
 def write_desktop_entry() -> None:
     DESKTOP_FILE.parent.mkdir(parents=True, exist_ok=True)
     icon_candidates = list(APP_ROOT.glob("usr/share/icons/hicolor/*/apps/handy.png")) + list(APP_ROOT.glob("*.png"))
@@ -278,12 +329,21 @@ def apply_settings() -> None:
     s["paste_delay_ms"] = 0
     s["paste_delay_after_ms"] = 0
     s.setdefault("model_unload_timeout", "min5")
-    s.setdefault("transcribe_accelerator", "cpu")
+    s.setdefault("transcribe_accelerator", "auto")
     s["transcribe_gpu_device"] = None
     s.setdefault("selected_model", DEFAULT_MODEL_ID)
+    s["spoken_languages"] = ["en", "bn"]
+    if s.get("selected_model") == DEFAULT_MODEL_ID and s.get("selected_language") in (None, "", "auto"):
+        s["selected_language"] = "en"
+    elif s.get("selected_model") == "bangla-fastconformer-ctc-116m-Q8_0":
+        s["selected_language"] = "bn"
+    elif s.get("selected_model") == "Qwen3-ASR-0.6B-Bengali-Q8_0":
+        s["selected_language"] = "auto"
     s["onboarding_completed"] = True
     s["start_hidden"] = True
     s["autostart_enabled"] = False  # managed cleanly via ~/.config/autostart/handy.desktop
+    s["update_checks_enabled"] = False  # avoid GitHub HTTP call on every launch
+    s["log_level"] = "info"  # avoid 100KB+ debug log churn per startup
     s.setdefault("show_tray_icon", True)
     s["overlay_position"] = "bottom"
     # With HANDY_GDK_BACKEND=wayland in ~/.local/bin/handy, Handy's built-in
@@ -294,9 +354,8 @@ def apply_settings() -> None:
     # and never triggers COSMIC's volume OSD on profile restore!
     if not s.get("selected_microphone"):
         s["selected_microphone"] = "Built-in Audio Analog Stereo"
-    s.setdefault("push_to_talk", False)
-    s.setdefault("shortcut_activation", "toggle")
-    s["audio_feedback"] = True   # Crisp start/stop chime on Alt+Space
+    s["shortcut_activation"] = "toggle"
+    s["audio_feedback"] = True   # Crisp start/stop chime on Ctrl+Space
     s.setdefault("post_process_enabled", False)
 
     # Pre-configure Google Gemini inside the Custom provider slot (OpenAI/Groq/Anthropic are already built-in!)
@@ -338,12 +397,13 @@ def main() -> int:
             return 1
     if "--skip-model" not in sys.argv:
         ensure_model_downloaded()
+        ensure_bn_models_downloaded()
     write_desktop_entry()
     apply_settings()
     power_sync = Path.home() / ".local/bin/handy-power-sync"
     if power_sync.exists():
         subprocess.run([str(power_sync), "--no-restart"], check=False)
-    print("==> Handy ready! Trigger anytime with Ctrl + Space (or run 'handy' to open Settings).")
+    print("==> Handy ready! Ctrl+Space to dictate, Ctrl+Alt+Space (or handy-lang) to cycle EN -> BN-FAST -> BN-QWEN.")
     return 0
 
 

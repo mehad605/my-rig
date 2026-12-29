@@ -77,6 +77,14 @@
     ): Spawn("sh -c \"$HOME/.local/bin/handy-toggle\""),
     (
         modifiers: [
+            Ctrl,
+            Alt,
+        ],
+        key: "space",
+        description: Some("Handy Model Switch (EN / BN-Fast / BN-Qwen)"),
+    ): Spawn("sh -c \"$HOME/.local/bin/handy-lang toggle\""),
+    (
+        modifiers: [
             Alt,
         ],
         key: "l",

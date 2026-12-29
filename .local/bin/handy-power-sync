@@ -3,16 +3,21 @@
 Power- & Wi-Fi-aware accelerator controller for Handy Voice Dictation.
 
 Policy (mirrors cosmic-auto-turbo + cosmic-auto-refresh home Wi-Fi lists):
-  - On AC AND Wi-Fi is NOT in home/low-power SSID lists -> GPU mode
-      * transcribe_accelerator = "gpu" (NVIDIA GTX 1650 Vulkan: ~38x real-time)
+  - On AC AND Wi-Fi is NOT in home/low-power SSID lists -> GPU turbo mode
+      * transcribe_accelerator = "auto" (Handy binds NVIDIA GTX 1650 via nvidia_icd.json: ~32x RT)
+      * overlay_style = "live" (real-time streaming captions effortlessly handled by dGPU)
       * model_unload_timeout = "min5" (stays warm & instant)
-  - On Battery OR on any Home Wi-Fi -> Efficient CPU mode
-      * transcribe_accelerator = "cpu" (0 W NVIDIA dGPU RTD3 sleep)
+      * GTK/WebKit kept on Intel Mesa EGL; Vulkan exposed only to nvidia_icd.json
+  - On Battery OR on any Home Wi-Fi -> Strict CPU super-efficient mode
+      * transcribe_accelerator = "cpu"
+      * overlay_style = "minimal" (single-pass decode at stop -> 3x-5x less CPU energy vs live)
       * model_unload_timeout = "min2" (frees RAM quickly when idle)
+      * Launched WITH VK_ICD_FILENAMES=/dev/null + Mesa EGL + physical-core OMP_NUM_THREADS=4
+        so NVIDIA dGPU stays at 0W RTD3 sleep and CPU runs ~40% faster without SMT contention.
 
-When the mode changes and Handy is running & idle, cleanly restarts Handy in the
-background so the worker immediately releases/acquires the GPU (letting dGPU drop
-straight back to 0 W RTD3 sleep on unplug). Never interrupts an active recording.
+Note on Handy v0.10.3:
+  Handy normalizes `"gpu"` back to `"auto"` in settings_store.json on startup, so we persist
+  `"auto"` (never `"gpu"`) for GPU mode to avoid an infinite restart loop.
 """
 
 import argparse
@@ -29,6 +34,8 @@ LOG_FILE = Path.home() / ".local/share/com.pais.handy/logs/handy.log"
 TURBO_CFG = Path.home() / ".config/cosmic-turbo/config.json"
 REFRESH_CFG = Path.home() / ".config/cosmic-refresh/config.json"
 HANDY_BIN = Path.home() / ".local/bin/handy"
+MESA_EGL = b"/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+NV_VK_ICD = b"/usr/share/vulkan/icd.d/nvidia_icd.json"
 
 
 def is_on_ac() -> bool:
@@ -80,8 +87,46 @@ def has_discrete_gpu() -> bool:
         return False
 
 
+def get_handy_pids() -> list[int]:
+    r = subprocess.run(["pgrep", "-x", "handy"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if r.returncode != 0:
+        return []
+    pids = []
+    for line in r.stdout.splitlines():
+        try:
+            pids.append(int(line.strip()))
+        except ValueError:
+            pass
+    return pids
+
+
 def handy_is_running() -> bool:
-    return subprocess.run(["pgrep", "-x", "handy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    return bool(get_handy_pids())
+
+
+def handy_env_matches(want_cpu: bool) -> Optional[bool]:
+    """Return True if running Handy's process environment matches the desired GPU/CPU policy,
+    False if mismatched, or None if not running."""
+    pids = get_handy_pids()
+    if not pids:
+        return None
+    for pid in pids:
+        try:
+            entries = set(Path(f"/proc/{pid}/environ").read_bytes().split(b"\x00"))
+        except OSError:
+            continue
+        has_mesa_egl = (not Path(MESA_EGL.decode()).exists()) or (
+            b"__EGL_VENDOR_LIBRARY_FILENAMES=" + MESA_EGL in entries
+        )
+        if want_cpu:
+            vk_blocked = b"VK_ICD_FILENAMES=/dev/null" in entries
+            return vk_blocked and has_mesa_egl
+        else:
+            vk_ok = (b"VK_ICD_FILENAMES=/dev/null" not in entries) and (
+                not Path(NV_VK_ICD.decode()).exists() or (b"VK_ICD_FILENAMES=" + NV_VK_ICD in entries)
+            )
+            return vk_ok and has_mesa_egl
+    return None
 
 
 def handy_is_busy() -> bool:
@@ -104,7 +149,6 @@ def handy_is_busy() -> bool:
 def restart_handy_if_idle(verbose: bool = False) -> None:
     if not handy_is_running():
         return
-    # Wait briefly if user is right in the middle of speaking
     for _ in range(20):
         if not handy_is_busy():
             break
@@ -114,9 +158,11 @@ def restart_handy_if_idle(verbose: bool = False) -> None:
             print("Handy is actively recording; updated config will apply on next restart.")
         return
 
-    subprocess.run(["systemctl", "--user", "stop", "handy-bg.service"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["pkill", "-x", "handy"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(0.4)
+    for _ in range(15):
+        if not handy_is_running():
+            break
+        time.sleep(0.1)
     if HANDY_BIN.exists():
         subprocess.Popen(
             ["setsid", "-f", str(HANDY_BIN), "--start-hidden"],
@@ -128,24 +174,25 @@ def restart_handy_if_idle(verbose: bool = False) -> None:
             print("Restarted Handy cleanly to apply new accelerator mode.")
 
 
-def evaluate_policy(force: Optional[str] = None) -> tuple[str, str, str]:
-    """Return (accelerator, unload_timeout, reason)."""
+def evaluate_policy(force: Optional[str] = None) -> tuple[str, str, str, str]:
+    """Return (accelerator_setting, unload_timeout, overlay_style, reason).
+    Handy v0.10.3 persists GPU/auto as 'auto' and CPU-only as 'cpu'."""
     if force == "gpu":
-        return "gpu", "min5", "forced GPU"
+        return "auto", "min5", "live", "forced GPU (auto -> discrete Vulkan)"
     if force == "cpu":
-        return "cpu", "min2", "forced CPU efficient mode"
+        return "cpu", "min2", "minimal", "forced CPU efficient mode"
 
     ac = is_on_ac()
     ssid = get_active_ssid()
     home_ssids = get_home_ssids()
 
     if not ac:
-        return "cpu", "min2", "on battery (0W dGPU efficient mode)"
+        return "cpu", "min2", "minimal", "on battery (strict CPU-only, 0W dGPU sleep, single-pass minimal overlay)"
     if ssid and ssid in home_ssids:
-        return "cpu", "min2", f"on home Wi-Fi ({ssid}) — efficient mode"
+        return "cpu", "min2", "minimal", f"on home Wi-Fi ({ssid}) — strict CPU-only mode"
     if not has_discrete_gpu():
-        return "cpu", "min2", "no discrete GPU detected"
-    return "gpu", "min5", f"on AC + non-home Wi-Fi ({ssid or 'none'}) — GPU turbo mode"
+        return "cpu", "min2", "minimal", "no discrete GPU detected"
+    return "auto", "min5", "live", f"on AC + non-home Wi-Fi ({ssid or 'none'}) — GPU Vulkan turbo mode"
 
 
 def apply_mode(force: Optional[str] = None, restart: bool = True, verbose: bool = False) -> bool:
@@ -163,27 +210,41 @@ def apply_mode(force: Optional[str] = None, restart: bool = True, verbose: bool 
     if not isinstance(s, dict):
         return False
 
-    accel, unload, reason = evaluate_policy(force=force)
+    accel, unload, overlay, reason = evaluate_policy(force=force)
     cur_accel = s.get("transcribe_accelerator")
     cur_unload = s.get("model_unload_timeout")
+    cur_overlay = s.get("overlay_style")
     cur_dev = s.get("transcribe_gpu_device")
 
-    changed = (cur_accel != accel) or (cur_unload != unload) or (cur_dev is not None)
-    if not changed:
+    settings_changed = (
+        (cur_accel != accel)
+        or (cur_unload != unload)
+        or (cur_overlay != overlay)
+        or (cur_dev is not None)
+    )
+    want_cpu = accel == "cpu"
+    cur_env_ok = handy_env_matches(want_cpu)
+    env_mismatch = (cur_env_ok is False)
+
+    if not settings_changed and not env_mismatch:
         if verbose:
-            print(f"Handy already in {accel.upper()} mode (unload={unload}) — {reason}")
+            label = "GPU (auto)" if accel == "auto" else "CPU"
+            print(f"Handy already in {label} mode (unload={unload}, overlay={overlay}) — {reason}")
         return False
 
-    s["transcribe_accelerator"] = accel
-    s["transcribe_gpu_device"] = None  # Let transcribe-cpp auto-pick discrete Vulkan GPU
-    s["model_unload_timeout"] = unload
+    if settings_changed:
+        s["transcribe_accelerator"] = accel
+        s["transcribe_gpu_device"] = None
+        s["model_unload_timeout"] = unload
+        s["overlay_style"] = overlay
 
-    tmp = SETTINGS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(store, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, SETTINGS_FILE)
+        tmp = SETTINGS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(store, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, SETTINGS_FILE)
 
     if verbose:
-        print(f"Handy mode -> {accel.upper()} (unload={unload}) [{reason}]")
+        label = "GPU (auto)" if accel == "auto" else "CPU"
+        print(f"Handy mode -> {label} (unload={unload}, overlay={overlay}) [{reason}]")
 
     if restart:
         restart_handy_if_idle(verbose=verbose)
@@ -193,7 +254,7 @@ def apply_mode(force: Optional[str] = None, restart: bool = True, verbose: bool 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Power & Wi-Fi aware Handy GPU/CPU switcher")
     parser.add_argument("--status", action="store_true", help="Show current Handy mode & power policy")
-    parser.add_argument("--force", choices=("gpu", "cpu"), help="Force GPU or CPU mode")
+    parser.add_argument("--force", choices=("gpu", "cpu"), help="Force GPU (auto) or CPU mode")
     parser.add_argument("--no-restart", action="store_true", help="Update settings_store.json without restarting Handy")
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress output")
     args = parser.parse_args()
@@ -201,16 +262,19 @@ def main() -> int:
     if args.status:
         ac = is_on_ac()
         ssid = get_active_ssid()
-        accel, unload, reason = evaluate_policy()
-        cur_accel = cur_unload = "unknown"
+        accel, unload, overlay, reason = evaluate_policy()
+        cur_accel = cur_unload = cur_overlay = "unknown"
         try:
             s = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("settings", {})
             cur_accel = s.get("transcribe_accelerator", "unknown")
             cur_unload = s.get("model_unload_timeout", "unknown")
+            cur_overlay = s.get("overlay_style", "unknown")
         except Exception:
             pass
-        print(f"Handy Active:  {cur_accel} (unload={cur_unload})")
-        print(f"Policy Target: {accel} (unload={unload}) — {reason}")
+        env_ok = handy_env_matches(accel == "cpu")
+        env_str = "not running" if env_ok is None else ("matched" if env_ok else "NEEDS RESTART (env mismatch)")
+        print(f"Handy Active:  {cur_accel} (unload={cur_unload}, overlay={cur_overlay}, env={env_str})")
+        print(f"Policy Target: {accel} (unload={unload}, overlay={overlay}) — {reason}")
         print(f"Power:         {'AC' if ac else 'Battery'}")
         print(f"Wi-Fi:         {ssid or 'None'} | Home SSIDs: {sorted(get_home_ssids())}")
         return 0
