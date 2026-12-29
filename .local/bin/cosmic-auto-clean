@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
 Safe, zero-data-loss automated cache & clutter maintenance for CachyOS + COSMIC.
-Runs weekly via cosmic-clean-user.timer (0% idle CPU) or manually via `clean-system`.
+Runs daily via cosmic-clean-user.timer (0% idle CPU) or manually via `clean-system`.
 
 Safety guarantees:
-  - NEVER touches ~/Downloads, ~/Documents, ~/Shared_Storage, ~/.config, ~/.t3,
-    ~/.lmstudio, ~/Android, browser profiles/logins/bookmarks, or any project dir.
-  - Only prunes re-downloadable caches and old Trash/old CLI versions with age guards.
+  - NEVER touches ~/Downloads, ~/Documents, ~/Shared_Storage, ~/.config, ~/.t3/userdata/statev2.sqlite,
+    ~/.t3/userdata/providers/*/antigravity-acp/conversations, ~/.lmstudio, ~/Android,
+    ~/.nvm, ~/.rustup, Java 17 JDK, browser profiles/logins/bookmarks, or any project dir.
+  - Skips ~/.cache/paru/clone whenever paru/makepkg/pacman is actively running.
+  - Only prunes re-downloadable caches, duplicate Gradle -all dists, unused Flatpak runtimes,
+    old logs, old Trash, old CLI versions, and >30d-old agent scratch dirs.
 """
 
 import argparse
@@ -45,7 +48,15 @@ def fmt_mb(n: int) -> str:
     return f"{n / 1024**2:.1f} MiB"
 
 
-def remove_old_entries(root: Path, older_than_days: int, dry_run: bool, label: str) -> int:
+def proc_running(*names: str) -> bool:
+    for name in names:
+        r = subprocess.run(["pgrep", "-x", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            return True
+    return False
+
+
+def remove_old_entries(root: Path, older_than_days: float, dry_run: bool, label: str) -> int:
     if not root.exists():
         return 0
     cutoff = NOW - older_than_days * DAY
@@ -64,7 +75,7 @@ def remove_old_entries(root: Path, older_than_days: int, dry_run: bool, label: s
         except OSError:
             pass
     if freed > 0:
-        print(f"  [{label}] {'Would free' if dry_run else 'Freed'} {fmt_mb(freed)} (> {older_than_days}d old)")
+        print(f"  [{label}] {'Would free' if dry_run else 'Freed'} {fmt_mb(freed)} (> {older_than_days:g}d old)")
     return freed
 
 
@@ -89,9 +100,37 @@ def clean_old_files_recursive(root: Path, older_than_days: int, dry_run: bool, l
     return freed
 
 
+def clean_hf_cache_safe(older_than_days: int, dry_run: bool) -> int:
+    """Clean stale HuggingFace hub cache entries while NEVER touching Handy's active model repos."""
+    root = HOME / ".cache/huggingface/hub"
+    if not root.exists():
+        return 0
+    cutoff = NOW - older_than_days * DAY
+    freed = 0
+    for repo in list(root.iterdir()):
+        # Handy loads its models (e.g. parakeet-unified-en-0.6b-gguf) straight from HF hub cache!
+        if repo.name.startswith("models--handy-computer--"):
+            continue
+        if not repo.is_dir():
+            continue
+        for dp, _, fns in os.walk(repo):
+            for fn in fns:
+                fp = Path(dp) / fn
+                try:
+                    st = fp.lstat()
+                    if st.st_atime < cutoff and st.st_mtime < cutoff:
+                        freed += st.st_size
+                        if not dry_run:
+                            fp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    if freed > 0:
+        print(f"  [hf-cache] {'Would free' if dry_run else 'Freed'} {fmt_mb(freed)} (> {older_than_days}d unused)")
+    return freed
+
+
 def clean_old_claude_and_agy(dry_run: bool) -> int:
     freed = 0
-    # 1. Remove leftover agy.*.old backups
     bin_dir = HOME / ".local/bin"
     if bin_dir.exists():
         for old_agy in bin_dir.glob("agy.*.old"):
@@ -103,7 +142,6 @@ def clean_old_claude_and_agy(dry_run: bool) -> int:
             except OSError:
                 pass
 
-    # 2. Keep active + 1 newest Claude CLI version; remove older ones
     versions_dir = HOME / ".local/share/claude/versions"
     claude_link = bin_dir / "claude"
     active_target = None
@@ -137,6 +175,59 @@ def clean_old_claude_and_agy(dry_run: bool) -> int:
     return freed
 
 
+def clean_duplicate_gradle_all(dry_run: bool) -> int:
+    dists = HOME / ".gradle/wrapper/dists"
+    if not dists.exists():
+        return 0
+    freed = 0
+    for child in list(dists.iterdir()):
+        if not child.is_dir() or not child.name.endswith("-all"):
+            continue
+        twin = dists / (child.name[:-4] + "-bin")
+        if twin.is_dir():
+            sz = dir_size(child)
+            freed += sz
+            if not dry_run:
+                shutil.rmtree(child, ignore_errors=True)
+    if freed > 0:
+        print(f"  [gradle-dup-all] {'Would free' if dry_run else 'Freed'} {fmt_mb(freed)}")
+    return freed
+
+
+def clean_old_antigravity_scratch(older_than_days: int, dry_run: bool) -> int:
+    """Only prune >30d-old temporary scratch/ folders inside antigravity-acp/brain/* (never conversations)."""
+    providers_dir = HOME / ".t3/userdata/providers/antigravity"
+    if not providers_dir.exists():
+        return 0
+    cutoff = NOW - older_than_days * DAY
+    freed = 0
+    for scratch in providers_dir.glob("*/antigravity-acp/brain/*/scratch"):
+        if not scratch.is_dir():
+            continue
+        newest = 0.0
+        try:
+            newest = scratch.stat().st_mtime
+            for dp, _, fns in os.walk(scratch):
+                for fn in fns:
+                    try:
+                        m = os.lstat(os.path.join(dp, fn)).st_mtime
+                        if m > newest:
+                            newest = m
+                    except OSError:
+                        pass
+        except OSError:
+            continue
+        if newest < cutoff:
+            sz = dir_size(scratch)
+            if sz > 0:
+                freed += sz
+                if not dry_run:
+                    shutil.rmtree(scratch, ignore_errors=True)
+    if freed > 0:
+        print(f"  [agent-scratch] {'Would free' if dry_run else 'Freed'} {fmt_mb(freed)} (> {older_than_days}d old)")
+    return freed
+
+
 def clean_trash(older_than_days: int, dry_run: bool) -> int:
     trash_files = HOME / ".local/share/Trash/files"
     trash_info = HOME / ".local/share/Trash/info"
@@ -165,7 +256,7 @@ def clean_trash(older_than_days: int, dry_run: bool) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Safe weekly cache & clutter cleaner")
+    parser = argparse.ArgumentParser(description="Safe daily cache & clutter cleaner")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be cleaned without deleting anything")
     args = parser.parse_args()
     dry = args.dry_run
@@ -173,8 +264,11 @@ def main() -> int:
     print(f"==> COSMIC Safe Auto-Clean ({'DRY RUN' if dry else 'LIVE'})")
     total = 0
 
-    # 1. AUR paru build cache (> 7 days old)
-    total += remove_old_entries(HOME / ".cache/paru/clone", 7, dry, "paru-cache")
+    # 1. AUR paru build cache (> 1 day old, skipped if paru/makepkg/pacman is running)
+    if proc_running("paru", "makepkg", "pacman"):
+        print("  [paru-cache] Skipped (package build/update currently running)")
+    else:
+        total += remove_old_entries(HOME / ".cache/paru/clone", 1, dry, "paru-cache")
 
     # 2. Trash (> 30 days in Trash — safe recovery window)
     total += clean_trash(30, dry)
@@ -182,16 +276,23 @@ def main() -> int:
     # 3. Old CLI versions (Claude old versions, agy.*.old)
     total += clean_old_claude_and_agy(dry)
 
-    # 4. Re-downloadable dev caches (only stale entries > 30 days unused)
+    # 4. Duplicate Gradle -all dists when -bin exists + stale >30d dev caches
+    total += clean_duplicate_gradle_all(dry)
     total += remove_old_entries(HOME / ".gradle/wrapper/dists", 30, dry, "gradle-wrapper")
     total += clean_old_files_recursive(HOME / ".gradle/caches", 30, dry, "gradle-caches")
     total += clean_old_files_recursive(HOME / ".m2/repository", 45, dry, "maven-cache")
     total += clean_old_files_recursive(HOME / ".cargo/registry/cache", 30, dry, "cargo-cache")
+    total += clean_hf_cache_safe(7, dry)
+    total += remove_old_entries(HOME / ".cache/moonshine_voice", 14, dry, "moonshine-cache")
     total += clean_old_files_recursive(HOME / ".cache/awww", 14, dry, "awww-gif-cache")
     total += clean_old_files_recursive(HOME / ".cache/thumbnails", 60, dry, "thumbnails")
     total += clean_old_files_recursive(HOME / ".cache/cosmic-wallpicker/thumbs", 60, dry, "wallpicker-thumbs")
 
-    # 5. npm cache (only if > 1 GiB)
+    # 5. Old T3 Code logs (> 14d) & old Antigravity temporary scratch dirs (> 30d)
+    total += clean_old_files_recursive(HOME / ".t3/userdata/logs", 14, dry, "t3-logs")
+    total += clean_old_antigravity_scratch(30, dry)
+
+    # 6. npm cache (only if > 1 GiB)
     npm_cache = HOME / ".npm/_cacache"
     npm_sz = dir_size(npm_cache)
     if npm_sz > 1024 ** 3:
@@ -200,16 +301,24 @@ def main() -> int:
         if not dry:
             shutil.rmtree(npm_cache, ignore_errors=True)
 
-    # 6. Brave HTTP cache (only if > 1.5 GiB; bookmarks/logins in ~/.config untouched)
+    # 7. Brave HTTP cache (only if > 1.0 GiB; bookmarks/logins in ~/.config untouched)
     brave_cache = HOME / ".cache/BraveSoftware"
     brave_sz = dir_size(brave_cache)
-    if brave_sz > int(1.5 * 1024 ** 3):
+    if brave_sz > int(1.0 * 1024 ** 3):
         total += brave_sz
-        print(f"  [brave-http-cache] {'Would free' if dry else 'Freed'} {fmt_mb(brave_sz)} (> 1.5 GiB threshold)")
+        print(f"  [brave-http-cache] {'Would free' if dry else 'Freed'} {fmt_mb(brave_sz)} (> 1.0 GiB threshold)")
         if not dry:
             shutil.rmtree(brave_cache, ignore_errors=True)
 
-    # 7. uv cache prune (native safe prune)
+    # 8. Unused Flatpak runtimes (e.g., old NVIDIA GL drivers)
+    if not dry and shutil.which("flatpak"):
+        subprocess.run(
+            ["flatpak", "uninstall", "--unused", "--noninteractive"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    # 9. uv cache prune (native safe prune)
     if not dry and shutil.which("uv"):
         subprocess.run(["uv", "cache", "prune"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

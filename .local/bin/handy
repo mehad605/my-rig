@@ -30,6 +30,15 @@ for ps in /sys/class/power_supply/*; do
   fi
 done
 
+# Block Handy completely on battery unless explicitly overridden (prevents 40W CPU bursts).
+if [ "$on_battery" -eq 1 ] && [ "${HANDY_ALLOW_BATTERY:-0}" != "1" ]; then
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -u low -a "Handy" "Handy disabled on battery" "Plug in AC to use voice dictation (saves battery)." >/dev/null 2>&1 || true
+  fi
+  echo "Handy is disabled on battery to preserve battery life. Plug in AC or set HANDY_ALLOW_BATTERY=1." >&2
+  exit 0
+fi
+
 cpu_setting=0
 SETTINGS_FILE="$HOME/.local/share/com.pais.handy/settings_store.json"
 if [ -r "$SETTINGS_FILE" ] && grep -q '"transcribe_accelerator"[[:space:]]*:[[:space:]]*"cpu"' "$SETTINGS_FILE" 2>/dev/null; then
@@ -38,7 +47,7 @@ fi
 
 on_home_wifi=0
 if command -v nmcli >/dev/null 2>&1; then
-  active_ssid="$(nmcli -t -f NAME connection show --active 2>/dev/null | head -n 1 || true)"
+  active_ssid="$(nmcli -t -f active,ssid dev wifi 2>/dev/null | awk -F: '$1=="yes"{print substr($0,5); exit}' || true)"
   if [ -n "${active_ssid:-}" ]; then
     for cfg in "$HOME/.config/cosmic-turbo/config.json" "$HOME/.config/cosmic-refresh/config.json"; do
       if [ -r "$cfg" ] && grep -Fq "\"$active_ssid\"" "$cfg" 2>/dev/null; then

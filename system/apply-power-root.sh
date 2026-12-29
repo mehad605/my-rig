@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Safe, idempotent root installer for power-saving + Btrfs suspend-then-hibernate (30 min).
+# Usage: sudo bash ~/my-rig/system/apply-power-root.sh
+# Creates backups of /etc/fstab and /etc/default/grub before modifying them.
+# Never deletes any user data.
+set -euo pipefail
+
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+  echo "Please run as root: sudo bash $0" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ETC_SRC="$SCRIPT_DIR/etc"
+TS="$(date +%Y%m%d-%H%M%S)"
+SWAP_SIZE="16g"
+SWAP_DIR="/swap"
+SWAP_FILE="$SWAP_DIR/swapfile"
+
+echo "==> 1/5 Installing /etc/ power, sleep, audio, NVIDIA, tmpfiles & powertop configs"
+install -Dm644 "$ETC_SRC/systemd/sleep.conf.d/hibernate.conf" /etc/systemd/sleep.conf.d/hibernate.conf
+install -Dm644 "$ETC_SRC/systemd/logind.conf.d/lid-hibernate.conf" /etc/systemd/logind.conf.d/lid-hibernate.conf
+install -Dm644 "$ETC_SRC/tmpfiles.d/intel-turbo.conf" /etc/tmpfiles.d/intel-turbo.conf
+install -Dm644 "$ETC_SRC/modprobe.d/audio-powersave.conf" /etc/modprobe.d/audio-powersave.conf
+install -Dm644 "$ETC_SRC/modprobe.d/nvidia.conf" /etc/modprobe.d/nvidia.conf
+install -Dm644 "$ETC_SRC/systemd/system/powertop.service" /etc/systemd/system/powertop.service
+
+# Apply immediately where supported without reboot
+systemd-tmpfiles --create /etc/tmpfiles.d/intel-turbo.conf || true
+if [ -w /sys/module/snd_hda_intel/parameters/power_save ]; then
+  echo 1 > /sys/module/snd_hda_intel/parameters/power_save || true
+fi
+if [ -w /sys/module/snd_hda_intel/parameters/power_save_controller ]; then
+  echo Y > /sys/module/snd_hda_intel/parameters/power_save_controller || true
+fi
+
+systemctl daemon-reload
+systemctl restart powertop.service || true
+systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service || true
+
+echo "==> 2/5 Ensuring Btrfs swapfile ($SWAP_SIZE) at $SWAP_FILE"
+ROOT_FSTYPE="$(findmnt -no FSTYPE /)"
+if [ "$ROOT_FSTYPE" != "btrfs" ]; then
+  echo "Root filesystem is $ROOT_FSTYPE (not btrfs); skipping automatic swapfile setup." >&2
+  exit 1
+fi
+
+if [ ! -f "$SWAP_FILE" ]; then
+  AVAIL_GB="$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')"
+  if [ "${AVAIL_GB:-0}" -lt 20 ]; then
+    echo "Less than 20 GiB free on / (${AVAIL_GB} GiB). Aborting swapfile creation." >&2
+    exit 1
+  fi
+  if [ ! -d "$SWAP_DIR" ]; then
+    btrfs subvolume create "$SWAP_DIR"
+  fi
+  btrfs filesystem mkswapfile --size "$SWAP_SIZE" --uuid clear "$SWAP_FILE"
+else
+  echo "Swapfile already exists at $SWAP_FILE; keeping it."
+fi
+
+if ! swapon --show=NAME --noheadings | grep -qx "$SWAP_FILE"; then
+  swapon -p 0 "$SWAP_FILE"
+fi
+
+echo "==> 3/5 Ensuring /etc/fstab entry (pri=0 so zram0 stays primary for runtime swap)"
+if ! grep -qF "$SWAP_FILE" /etc/fstab; then
+  cp -a /etc/fstab "/etc/fstab.bak-$TS"
+  printf '\n# Btrfs hibernation swapfile (pri=0 so zram0 remains preferred at runtime)\n%s none swap defaults,pri=0 0 0\n' "$SWAP_FILE" >> /etc/fstab
+  echo "Updated /etc/fstab (backup: /etc/fstab.bak-$TS)"
+else
+  echo "/etc/fstab already contains $SWAP_FILE."
+fi
+
+echo "==> 4/5 Configuring GRUB resume= and resume_offset="
+ROOT_UUID="$(findmnt -no UUID /)"
+RESUME_OFFSET="$(btrfs inspect-internal map-swapfile -r "$SWAP_FILE")"
+if [ -z "$ROOT_UUID" ] || [ -z "$RESUME_OFFSET" ]; then
+  echo "Failed to determine ROOT_UUID ($ROOT_UUID) or RESUME_OFFSET ($RESUME_OFFSET)." >&2
+  exit 1
+fi
+echo "    ROOT_UUID=$ROOT_UUID"
+echo "    RESUME_OFFSET=$RESUME_OFFSET"
+
+cp -a /etc/default/grub "/etc/default/grub.bak-$TS"
+python3 - "$ROOT_UUID" "$RESUME_OFFSET" <<'PY'
+import re, sys
+from pathlib import Path
+
+uuid, offset = sys.argv[1], sys.argv[2]
+p = Path("/etc/default/grub")
+text = p.read_text(encoding="utf-8")
+
+def update_line(m):
+    quote = m.group(1)
+    val = m.group(2)
+    val = re.sub(r"\s*\bresume=\S+", "", val)
+    val = re.sub(r"\s*\bresume_offset=\S+", "", val)
+    val = f"{val.strip()} resume=UUID={uuid} resume_offset={offset}".strip()
+    return f"GRUB_CMDLINE_LINUX_DEFAULT={quote}{val}{quote}"
+
+new_text, count = re.subn(
+    r"^GRUB_CMDLINE_LINUX_DEFAULT=(['\"])(.*?)\1",
+    update_line,
+    text,
+    flags=re.M,
+)
+if count == 0:
+    raise SystemExit("Could not find GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub")
+p.write_text(new_text, encoding="utf-8")
+PY
+
+grub-mkconfig -o /boot/grub/grub.cfg
+echo "Updated /etc/default/grub (backup: /etc/default/grub.bak-$TS) and rebuilt GRUB config."
+
+echo "==> 5/5 Done! Summary:"
+echo "    - Lid close on battery: suspend-then-hibernate (30 min S3 -> full power-off hibernate)"
+echo "    - Lid close on AC: fast S3 suspend"
+echo "    - NVIDIA VRAM preservation path: /var/tmp (SSD, not RAM tmpfs)"
+echo "    - Audio codec power saving: 1s idle (snd_hda_intel)"
+echo "    - tmpfiles wheel-writable: no_turbo, min_perf_pct, pcie_aspm/policy, vm.laptop_mode"
+echo "    - powertop.service ExecStartPost bug: fixed"
+echo ""
+echo "IMPORTANT: Reboot once so the kernel boots with resume=UUID=$ROOT_UUID resume_offset=$RESUME_OFFSET"
+echo "and NVreg_TemporaryFilePath=/var/tmp, then test with: systemctl suspend-then-hibernate"
+echo "or: systemctl hibernate"

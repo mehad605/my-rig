@@ -338,11 +338,14 @@ alias hybrid='_gpu_switch hybrid'
 alias dedicated='_gpu_switch dedicated'
 alias gpu-status='_gpu_status'
 
-# Intel CPU Turbo Control (independent AC + Wi-Fi aware, zero sudo)
+# Intel CPU Turbo & 3-Mode Power Control (event-driven AC + Wi-Fi + Resume, zero sudo)
 alias turbo-off='$HOME/.local/bin/cosmic-auto-turbo --force off'
 alias turbo-on='$HOME/.local/bin/cosmic-auto-turbo --force on'
 alias turbo='$HOME/.local/bin/cosmic-auto-turbo --status'
 alias turbo-status='$HOME/.local/bin/cosmic-auto-turbo --status'
+alias power-status='$HOME/.local/bin/cosmic-auto-turbo --status && echo "---" && $HOME/.local/bin/cosmic-auto-refresh --status && echo "---" && $HOME/.local/bin/handy-power-sync --status'
+alias add-home-wifi='$HOME/.local/bin/cosmic-auto-turbo --add-current-both'
+alias remove-home-wifi='$HOME/.local/bin/cosmic-auto-turbo --remove-home-both'
 alias add-wifi-cpu='$HOME/.local/bin/cosmic-auto-turbo --add-current'
 alias remove-wifi-cpu='$HOME/.local/bin/cosmic-auto-turbo --remove-home'
 

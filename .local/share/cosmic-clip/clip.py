@@ -1055,7 +1055,7 @@ class CosmicClipPopup(Gtk.Window):
         copy_btn = Gtk.Button(label="Paste ↵")
         copy_btn.set_name("copy-btn")
         copy_btn.set_can_focus(False)
-        copy_btn.set_tooltip_text("Enter: Auto-paste (Ctrl+V)  ·  Shift+Enter: Terminal paste (Ctrl+Shift+V)  ·  Ctrl+Enter: Copy only")
+        copy_btn.set_tooltip_text("Enter / double-click: Universal auto-paste (Shift+Insert for text, Ctrl+V for images)  ·  Shift+Enter: Ctrl+Shift+V  ·  Ctrl+Enter: Copy only")
         copy_btn.connect("clicked", lambda _: self._copy_selected("normal"))
         act_row.pack_end(copy_btn, False, False, 0)
 
@@ -1487,10 +1487,19 @@ class CosmicClipPopup(Gtk.Window):
             tmp_path = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"cosmic-clip-paste-{os.getpid()}.bin"
             tmp_path.write_bytes(data)
             paste_cmd = ""
+            env_prefix = ""
+            yd_sock = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / ".ydotool_socket"
+            if "YDOTOOL_SOCKET" not in os.environ and yd_sock.exists():
+                env_prefix = f'YDOTOOL_SOCKET="{yd_sock}" '
             if paste_mode == "normal":
-                paste_cmd = f" && sleep {paste_delay:.2f} && ydotool key 29:1 47:1 47:0 29:0"
+                if it["kind"] == "image":
+                    # Browsers/chat apps reliably accept Ctrl+V for image paste
+                    paste_cmd = f" && sleep {paste_delay:.2f} && {env_prefix}ydotool key 29:1 47:1 47:0 29:0"
+                else:
+                    # Shift+Insert pastes clipboard across GUI apps AND terminals (Kitty maps it to paste_from_clipboard)
+                    paste_cmd = f" && sleep {paste_delay:.2f} && {env_prefix}ydotool key 42:1 110:1 110:0 42:0"
             elif paste_mode == "terminal":
-                paste_cmd = f" && sleep {paste_delay:.2f} && ydotool key 29:1 42:1 47:1 47:0 42:0 29:0"
+                paste_cmd = f" && sleep {paste_delay:.2f} && {env_prefix}ydotool key 29:1 42:1 47:1 47:0 42:0 29:0"
             cmd = f'sleep 0.04 && wl-copy < "{tmp_path}"{paste_cmd}; rm -f "{tmp_path}"'
             subprocess.Popen(
                 ["sh", "-c", cmd],

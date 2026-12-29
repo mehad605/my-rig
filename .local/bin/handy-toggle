@@ -1,11 +1,27 @@
 #!/usr/bin/env bash
 # COSMIC Wayland Alt+Space toggle for Handy:
-#   - If Handy is already running -> sends --toggle-transcription instantly (press once to record, again to stop & paste)
-#   - If Handy isn't running yet -> launches it hidden, waits briefly for IPC, then starts recording!
+#   - On Battery -> blocked with desktop notification (unless HANDY_ALLOW_BATTERY=1)
+#   - If Handy is already running -> sends --toggle-transcription instantly
+#   - If Handy isn't running yet -> launches it hidden, waits briefly for IPC, then starts recording
 set -euo pipefail
 
 HANDY_BIN="$HOME/.local/bin/handy"
 [ -x "$HANDY_BIN" ] || exit 1
+
+if [ "${HANDY_ALLOW_BATTERY:-0}" != "1" ]; then
+  for ps in /sys/class/power_supply/*; do
+    [ -r "$ps/type" ] && [ -r "$ps/online" ] || continue
+    if [ "$(cat "$ps/type" 2>/dev/null)" = "Mains" ]; then
+      if [ "$(cat "$ps/online" 2>/dev/null)" = "0" ]; then
+        if command -v notify-send >/dev/null 2>&1; then
+          notify-send -u low -a "Handy" "Handy disabled on battery" "Plug in AC to use voice dictation (saves battery)." >/dev/null 2>&1 || true
+        fi
+        exit 0
+      fi
+      break
+    fi
+  done
+fi
 
 if pgrep -x handy >/dev/null 2>&1; then
   exec "$HANDY_BIN" --toggle-transcription

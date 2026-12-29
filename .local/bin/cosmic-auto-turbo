@@ -1,15 +1,39 @@
 #!/usr/bin/env python3
 """
-Independent event-driven AC + Wi-Fi aware Intel Turbo Boost controller.
-- On Battery -> Turbo ALWAYS OFF (no_turbo = 1)
-- On AC + connected to any SSID in cosmic-turbo's own `low_power_ssids` -> Turbo OFF (no_turbo = 1)
-- On AC + any other Wi-Fi -> Turbo ON (no_turbo = 0)
-Completely separate SSID list from cosmic-auto-refresh. Uses 0.0% idle CPU.
+Event-driven 3-mode AC + Wi-Fi + Resume aware power controller (0.0% idle CPU).
+
+Modes:
+  1. Battery (Teaching / Mobile) -> maximum battery life:
+       * Intel Turbo OFF (no_turbo=1), min_perf_pct=18 (if writable)
+       * powerprofilesctl = power-saver (sets platform_profile=low-power + EPP=power)
+       * pcie_aspm = powersupersave, vm.laptop_mode = 5 (if writable via tmpfiles.d)
+       * Screen brightness dimmed to 40% (saves & restores on AC)
+       * Keyboard backlight OFF (saves & restores on AC)
+       * Stops Motrix (aria2c + sleep blocker) & localsearch-3 (restores on AC)
+       * Turns Bluetooth OFF only if no device is connected (restores on AC)
+       * Keeps Syncthing ACTIVE
+       * Calls handy-power-sync -> disables & stops Handy completely (0W)
+  2. AC + Home Wi-Fi (low_power_ssids) -> low electricity cost, full plugged-in usability:
+       * Intel Turbo OFF (no_turbo=1), min_perf_pct=18 (if writable)
+       * powerprofilesctl = power-saver (platform_profile=low-power + EPP=power)
+       * pcie_aspm = powersave, vm.laptop_mode = 5 (if writable)
+       * Restores brightness, keyboard backlight, Motrix, localsearch-3, Bluetooth
+       * Calls handy-power-sync -> Handy enabled in CPU-only single-pass mode (0W dGPU)
+       * (cosmic-auto-refresh handles 60 Hz automatically)
+  3. AC + Non-Home Wi-Fi (Office / Institution) -> max performance:
+       * Intel Turbo ON (no_turbo=0), min_perf_pct=50 (if writable)
+       * powerprofilesctl = performance (platform_profile=performance + EPP=performance)
+       * pcie_aspm = default, vm.laptop_mode = 0 (if writable)
+       * Restores brightness, keyboard backlight, Motrix, localsearch-3, Bluetooth
+       * Calls handy-power-sync -> Handy enabled in GPU Vulkan turbo mode
+       * (cosmic-auto-refresh handles 144 Hz automatically)
 """
 
 import argparse
 import json
+import os
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -17,11 +41,26 @@ from pathlib import Path
 from typing import Optional
 
 CONFIG_PATH = Path.home() / ".config/cosmic-turbo/config.json"
+REFRESH_CONFIG_PATH = Path.home() / ".config/cosmic-refresh/config.json"
+STATE_FILE = Path.home() / ".local/state/cosmic-power/state.json"
+
 NO_TURBO_PATH = Path("/sys/devices/system/cpu/intel_pstate/no_turbo")
+MIN_PERF_PCT_PATH = Path("/sys/devices/system/cpu/intel_pstate/min_perf_pct")
+HWP_BOOST_PATH = Path("/sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost")
+EPP_GLOB_DIR = Path("/sys/devices/system/cpu")
+PCIE_ASPM_PATH = Path("/sys/module/pcie_aspm/parameters/policy")
+LAPTOP_MODE_PATH = Path("/proc/sys/vm/laptop_mode")
+BACKLIGHT_DIR = Path("/sys/class/backlight/intel_backlight")
+KBD_LED_DIR = Path("/sys/class/leds/asus::kbd_backlight")
+
+BATTERY_BRIGHTNESS_RATIO = 0.40
 
 
 def load_cfg() -> dict:
-    defaults = {"low_power_ssids": []}
+    defaults = {
+        "low_power_ssids": [],
+        "battery_brightness_pct": 40,
+    }
     try:
         if CONFIG_PATH.exists():
             defaults.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
@@ -33,6 +72,25 @@ def load_cfg() -> dict:
 def save_cfg(cfg: dict) -> None:
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+
+def load_state() -> dict:
+    try:
+        if STATE_FILE.exists():
+            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def save_state(st: dict) -> None:
+    try:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, STATE_FILE)
+    except OSError:
+        pass
 
 
 def is_on_ac() -> bool:
@@ -69,6 +127,26 @@ def get_turbo_enabled() -> Optional[bool]:
         return None
 
 
+def write_sysfs_if_writable(path: Path, value: str, label: str, verbose: bool = False) -> bool:
+    if not path.exists() or not os.access(path, os.W_OK):
+        return False
+    try:
+        cur = path.read_text(encoding="utf-8").strip()
+        # pcie_aspm prints "[default] performance powersave powersupersave"
+        if path == PCIE_ASPM_PATH and f"[{value}]" in cur:
+            return True
+        if cur == value:
+            return True
+        path.write_text(value + "\n", encoding="utf-8")
+        if verbose:
+            print(f"{label} -> {value}")
+        return True
+    except OSError as e:
+        if verbose:
+            print(f"Failed setting {label}: {e}", file=sys.stderr)
+        return False
+
+
 def set_turbo(enabled: bool, verbose: bool = False) -> bool:
     val = "0" if enabled else "1"
     cur = get_turbo_enabled()
@@ -89,6 +167,239 @@ def set_turbo(enabled: bool, verbose: bool = False) -> bool:
         return False
 
 
+def set_power_profile(profile: str, verbose: bool = False) -> None:
+    if not shutil.which("powerprofilesctl"):
+        return
+    try:
+        cur = subprocess.check_output(
+            ["powerprofilesctl", "get"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+        if cur == profile:
+            return
+        subprocess.run(
+            ["powerprofilesctl", "set", profile],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if verbose:
+            print(f"Power profile -> {profile} (was {cur})")
+    except Exception:
+        pass
+
+
+def _find_graphical_session_id() -> Optional[str]:
+    try:
+        out = subprocess.check_output(
+            ["loginctl", "list-sessions", "--no-legend"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[3] not in ("-", "") and parts[2] == os.environ.get("USER", "maruf"):
+                return parts[0]
+        # Fallback: first non-manager session for current uid
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == str(os.getuid()) and "manager" not in line:
+                return parts[0]
+    except Exception:
+        pass
+    return None
+
+
+def _set_logind_brightness(subsystem: str, name: str, value: int, verbose: bool = False) -> bool:
+    sid = _find_graphical_session_id()
+    if not sid or not shutil.which("gdbus"):
+        return False
+    obj_path = f"/org/freedesktop/login1/session/_3{sid}" if sid.isdigit() else f"/org/freedesktop/login1/session/{sid}"
+    # Fallback to auto if explicit session path fails
+    for path in (obj_path, "/org/freedesktop/login1/session/auto"):
+        r = subprocess.run(
+            [
+                "gdbus", "call", "--system",
+                "--dest", "org.freedesktop.login1",
+                "--object-path", path,
+                "--method", "org.freedesktop.login1.Session.SetBrightness",
+                subsystem, name, str(int(value)),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+        if r.returncode == 0:
+            if verbose:
+                print(f"Brightness {name} -> {value}")
+            return True
+    return False
+
+
+def _read_int(path: Path) -> Optional[int]:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except Exception:
+        return None
+
+
+def _bt_is_powered() -> Optional[bool]:
+    if not shutil.which("bluetoothctl"):
+        return None
+    try:
+        out = subprocess.check_output(["bluetoothctl", "show"], stderr=subprocess.DEVNULL, text=True, timeout=5)
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("Powered:"):
+                return "yes" in s.lower()
+    except Exception:
+        pass
+    return None
+
+
+def _bt_has_connected() -> bool:
+    if not shutil.which("bluetoothctl"):
+        return False
+    try:
+        out = subprocess.check_output(
+            ["bluetoothctl", "devices", "Connected"], stderr=subprocess.DEVNULL, text=True, timeout=5
+        ).strip()
+        return bool(out)
+    except Exception:
+        return False
+
+
+def _unit_is_active(unit: str) -> bool:
+    r = subprocess.run(
+        ["systemctl", "--user", "is-active", "--quiet", unit],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return r.returncode == 0
+
+
+def _proc_is_running(name: str) -> bool:
+    r = subprocess.run(["pgrep", "-x", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return r.returncode == 0
+
+
+def apply_battery_extras(on_battery: bool, cfg: dict, verbose: bool = False) -> None:
+    st = load_state()
+    dirty = False
+
+    pct = max(15, min(100, int(cfg.get("battery_brightness_pct", 40))))
+
+    if on_battery:
+        # 1. Screen brightness -> auto-dim to configured % (only if currently brighter)
+        cur_b = _read_int(BACKLIGHT_DIR / "brightness")
+        max_b = _read_int(BACKLIGHT_DIR / "max_brightness")
+        if cur_b is not None and max_b:
+            target_b = max(1, int(round(max_b * (pct / 100.0))))
+            if cur_b > target_b:
+                if "saved_brightness" not in st:
+                    st["saved_brightness"] = cur_b
+                    dirty = True
+                _set_logind_brightness("backlight", "intel_backlight", target_b, verbose=verbose)
+
+        # 2. Keyboard backlight -> OFF
+        cur_k = _read_int(KBD_LED_DIR / "brightness")
+        if cur_k is not None and cur_k > 0:
+            if "saved_kbd_brightness" not in st:
+                st["saved_kbd_brightness"] = cur_k
+                dirty = True
+            _set_logind_brightness("leds", "asus::kbd_backlight", 0, verbose=verbose)
+
+        # 3. Stop Motrix (stops aria2c DHT polling + sleep inhibitor)
+        if _proc_is_running("motrix"):
+            st["stopped_motrix"] = True
+            dirty = True
+            subprocess.run(["pkill", "-x", "motrix"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if verbose:
+                print("Stopped Motrix for battery mode.")
+
+        # 4. Stop localsearch-3 file indexer (Syncthing is intentionally kept ACTIVE)
+        if _unit_is_active("localsearch-3.service"):
+            st["stopped_localsearch"] = True
+            dirty = True
+            subprocess.run(
+                ["systemctl", "--user", "stop", "localsearch-3.service"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if verbose:
+                print("Stopped localsearch-3.service for battery mode.")
+
+        # 5. Bluetooth OFF only if nothing is connected
+        bt_on = _bt_is_powered()
+        if bt_on is True and not _bt_has_connected():
+            st["disabled_bt"] = True
+            dirty = True
+            subprocess.run(
+                ["bluetoothctl", "power", "off"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            if verbose:
+                print("Bluetooth -> OFF (no devices connected on battery)")
+    else:
+        # Restore only what we previously dimmed/stopped/disabled
+        if "saved_brightness" in st:
+            saved = int(st.pop("saved_brightness"))
+            dirty = True
+            _set_logind_brightness("backlight", "intel_backlight", saved, verbose=verbose)
+
+        if "saved_kbd_brightness" in st:
+            saved_k = int(st.pop("saved_kbd_brightness"))
+            dirty = True
+            _set_logind_brightness("leds", "asus::kbd_backlight", saved_k, verbose=verbose)
+
+        if st.pop("stopped_motrix", False):
+            dirty = True
+            if not _proc_is_running("motrix") and shutil.which("motrix"):
+                subprocess.Popen(
+                    ["setsid", "-f", "motrix", "--hidden"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if verbose:
+                    print("Restored Motrix hidden on AC power.")
+
+        if st.pop("stopped_localsearch", False):
+            dirty = True
+            subprocess.run(
+                ["systemctl", "--user", "start", "localsearch-3.service"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if verbose:
+                print("Restored localsearch-3.service on AC power.")
+
+        if st.pop("disabled_bt", False):
+            dirty = True
+            if shutil.which("bluetoothctl"):
+                subprocess.run(
+                    ["bluetoothctl", "power", "on"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+                if verbose:
+                    print("Bluetooth -> ON (restored on AC power)")
+
+    if dirty:
+        save_state(st)
+
+
+def set_epp_all(epp: str, verbose: bool = False) -> None:
+    updated = 0
+    for p in sorted(EPP_GLOB_DIR.glob("cpu[0-9]*/cpufreq/energy_performance_preference")):
+        if write_sysfs_if_writable(p, epp, p.name, verbose=False):
+            updated += 1
+    if verbose and updated > 0:
+        print(f"EPP -> {epp} ({updated} CPUs)")
+
+
 def evaluate_and_apply(verbose: bool = False) -> bool:
     cfg = load_cfg()
     ac = is_on_ac()
@@ -96,19 +407,49 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
     low_ssids = set(cfg.get("low_power_ssids", []))
 
     if not ac:
-        target = False
-        reason = "on battery (always OFF)"
+        mode = "battery"
+        turbo = False
+        profile = "power-saver"
+        epp = "power"
+        min_perf = "18"
+        hwp_boost = "0"
+        aspm = "powersupersave"
+        laptop_mode = "5"
+        reason = "on battery (max battery saving)"
     elif ssid and ssid in low_ssids:
-        target = False
-        reason = f"on CPU low-power Wi-Fi ({ssid})"
+        mode = "home-ac"
+        turbo = False
+        profile = "power-saver"
+        epp = "power"
+        min_perf = "18"
+        hwp_boost = "0"
+        aspm = "powersave"
+        laptop_mode = "5"
+        reason = f"on AC + home low-power Wi-Fi ({ssid})"
     else:
-        target = True
-        reason = f"on AC + Wi-Fi ({ssid or 'none'})"
+        mode = "office-ac"
+        turbo = True
+        profile = "performance"
+        epp = "performance"
+        min_perf = "50"
+        hwp_boost = "1"
+        aspm = "default"
+        laptop_mode = "0"
+        reason = f"on AC + performance Wi-Fi ({ssid or 'none'})"
 
     if verbose:
-        print(f"Turbo Policy -> {'ON' if target else 'OFF'} ({reason})")
-    set_turbo(target, verbose=verbose)
-    # Keep Handy voice dictation accelerator (GPU on AC+non-home vs CPU efficient mode) in lockstep
+        print(f"Power Policy -> {mode} ({reason})")
+
+    set_power_profile(profile, verbose=verbose)
+    set_epp_all(epp, verbose=verbose)
+    set_turbo(turbo, verbose=verbose)
+    write_sysfs_if_writable(MIN_PERF_PCT_PATH, min_perf, "min_perf_pct", verbose=verbose)
+    write_sysfs_if_writable(HWP_BOOST_PATH, hwp_boost, "hwp_dynamic_boost", verbose=verbose)
+    write_sysfs_if_writable(PCIE_ASPM_PATH, aspm, "pcie_aspm", verbose=verbose)
+    write_sysfs_if_writable(LAPTOP_MODE_PATH, laptop_mode, "vm.laptop_mode", verbose=verbose)
+    apply_battery_extras(on_battery=(mode == "battery"), cfg=cfg, verbose=verbose)
+
+    # Sync Handy (disabled on battery, CPU-only on AC+home, GPU turbo on AC+office)
     handy_sync = Path.home() / ".local/bin/handy-power-sync"
     if handy_sync.exists():
         try:
@@ -120,14 +461,57 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
             )
         except Exception:
             pass
-    return target
+    return turbo
+
+
+def _add_ssid_to_json(path: Path, ssid: str, defaults: dict) -> bool:
+    data = dict(defaults)
+    try:
+        if path.exists():
+            data.update(json.loads(path.read_text(encoding="utf-8")))
+    except Exception:
+        pass
+    ssids = data.setdefault("low_power_ssids", [])
+    if ssid in ssids:
+        return False
+    ssids.append(ssid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
+def _remove_ssid_from_json(path: Path, ssid: str) -> bool:
+    try:
+        if not path.exists():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8"))
+        ssids = data.get("low_power_ssids", [])
+        if ssid not in ssids:
+            return False
+        ssids.remove(ssid)
+        data["low_power_ssids"] = ssids
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return True
+    except Exception:
+        return False
 
 
 def watch_loop() -> None:
     last_state = (is_on_ac(), get_active_ssid())
     evaluate_and_apply(verbose=True)
     procs = []
-    for cmd in (["upower", "--monitor"], ["nmcli", "monitor"]):
+    cmds = [
+        ["upower", "--monitor"],
+        ["nmcli", "monitor"],
+        [
+            "gdbus", "monitor", "--system",
+            "--dest", "org.freedesktop.login1",
+            "--object-path", "/org/freedesktop/login1",
+        ],
+    ]
+    for cmd in cmds:
+        if not shutil.which(cmd[0]):
+            continue
         try:
             procs.append(
                 subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -146,16 +530,24 @@ def watch_loop() -> None:
                 break
             readable, _, _ = select.select(fds, [], [], 3600)
             changed = False
+            resumed = False
             for stream in readable:
                 line = stream.readline()
                 if not line:
                     continue
                 low = line.lower()
-                if any(k in low for k in ("line-power", "acad", "battery", "connected", "disconnected", "wifi", "wlp", "wlan")):
+                if "prepareforsleep" in low and "false" in low:
+                    resumed = True
+                elif any(k in low for k in ("line-power", "acad", "battery", "connected", "disconnected", "wifi", "wlp", "wlan")):
                     changed = True
             now = time.monotonic()
-            if changed and (now - last_run) > 0.8:
-                time.sleep(0.4)
+            if resumed and (now - last_run) > 0.8:
+                time.sleep(1.5)  # let asusd & NM settle after resume
+                last_state = (is_on_ac(), get_active_ssid())
+                evaluate_and_apply(verbose=True)
+                last_run = time.monotonic()
+            elif changed and (now - last_run) > 0.8:
+                time.sleep(1.0)  # let asusd finish AC profile change so our policy wins
                 cur_state = (is_on_ac(), get_active_ssid())
                 if cur_state != last_state:
                     last_state = cur_state
@@ -167,47 +559,61 @@ def watch_loop() -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Independent AC + Wi-Fi aware Intel Turbo Boost switcher")
+    parser = argparse.ArgumentParser(description="Event-driven 3-mode AC + Wi-Fi + Resume power controller")
     parser.add_argument("--watch", action="store_true", help="Run event-driven watcher (0%% idle CPU)")
-    parser.add_argument("--status", action="store_true", help="Show Turbo status, power, Wi-Fi & SSID list")
-    parser.add_argument("--add-current", action="store_true", help="Add current Wi-Fi as low-power (Turbo OFF) & apply immediately")
-    parser.add_argument("--add-home", metavar="SSID", help="Add a Wi-Fi SSID to CPU Turbo-OFF list")
-    parser.add_argument("--remove-home", metavar="SSID", help="Remove a Wi-Fi SSID from CPU Turbo-OFF list")
+    parser.add_argument("--status", action="store_true", help="Show Turbo, profile, power, Wi-Fi & SSID list")
+    parser.add_argument("--add-current", action="store_true", help="Add current Wi-Fi as CPU low-power (Turbo OFF) & apply")
+    parser.add_argument("--add-current-both", action="store_true", help="Add current Wi-Fi to BOTH CPU/power & 60 Hz refresh lists")
+    parser.add_argument("--add-home", metavar="SSID", help="Add a Wi-Fi SSID to CPU/power low-power list")
+    parser.add_argument("--add-home-both", metavar="SSID", help="Add a Wi-Fi SSID to BOTH CPU/power & 60 Hz refresh lists")
+    parser.add_argument("--remove-home", metavar="SSID", help="Remove a Wi-Fi SSID from CPU/power low-power list")
+    parser.add_argument("--remove-home-both", metavar="SSID", help="Remove a Wi-Fi SSID from BOTH CPU/power & 60 Hz refresh lists")
     parser.add_argument("--force", choices=("on", "off"), help="Manually force Turbo ON or OFF")
     args = parser.parse_args()
 
     cfg = load_cfg()
+    refresh_defaults = {
+        "output": "eDP-1", "width": 1920, "height": 1080,
+        "high_hz": 144, "low_hz": 60, "low_power_ssids": [],
+    }
 
-    if args.add_current:
+    if args.add_current_both or args.add_current:
         ssid = get_active_ssid()
         if not ssid:
             print("Not currently connected to any Wi-Fi network.", file=sys.stderr)
             return 1
-        ssids = cfg.setdefault("low_power_ssids", [])
-        if ssid not in ssids:
-            ssids.append(ssid)
-            save_cfg(cfg)
-            print(f"Added '{ssid}' to CPU Turbo-OFF Wi-Fi list.")
-        else:
-            print(f"'{ssid}' is already in CPU Turbo-OFF Wi-Fi list.")
+        added_t = _add_ssid_to_json(CONFIG_PATH, ssid, {"low_power_ssids": [], "battery_brightness_pct": 40})
+        print(f"{'Added' if added_t else 'Already present in'} CPU/power low-power list: '{ssid}'")
+        if args.add_current_both:
+            added_r = _add_ssid_to_json(REFRESH_CONFIG_PATH, ssid, refresh_defaults)
+            print(f"{'Added' if added_r else 'Already present in'} 60 Hz refresh list: '{ssid}'")
+            refresh_bin = Path.home() / ".local/bin/cosmic-auto-refresh"
+            if refresh_bin.exists():
+                subprocess.run([str(refresh_bin)], check=False)
         evaluate_and_apply(verbose=True)
         return 0
 
-    if args.add_home:
-        ssids = cfg.setdefault("low_power_ssids", [])
-        if args.add_home not in ssids:
-            ssids.append(args.add_home)
-            save_cfg(cfg)
-        print("CPU Turbo-OFF Wi-Fi list:", ssids)
+    if args.add_home_both or args.add_home:
+        ssid = args.add_home_both or args.add_home
+        _add_ssid_to_json(CONFIG_PATH, ssid, {"low_power_ssids": [], "battery_brightness_pct": 40})
+        if args.add_home_both:
+            _add_ssid_to_json(REFRESH_CONFIG_PATH, ssid, refresh_defaults)
+            refresh_bin = Path.home() / ".local/bin/cosmic-auto-refresh"
+            if refresh_bin.exists():
+                subprocess.run([str(refresh_bin)], check=False)
+        print("CPU/power low-power Wi-Fi list:", load_cfg().get("low_power_ssids", []))
         evaluate_and_apply(verbose=True)
         return 0
 
-    if args.remove_home:
-        ssids = cfg.setdefault("low_power_ssids", [])
-        if args.remove_home in ssids:
-            ssids.remove(args.remove_home)
-            save_cfg(cfg)
-        print("CPU Turbo-OFF Wi-Fi list:", ssids)
+    if args.remove_home_both or args.remove_home:
+        ssid = args.remove_home_both or args.remove_home
+        _remove_ssid_from_json(CONFIG_PATH, ssid)
+        if args.remove_home_both:
+            _remove_ssid_from_json(REFRESH_CONFIG_PATH, ssid)
+            refresh_bin = Path.home() / ".local/bin/cosmic-auto-refresh"
+            if refresh_bin.exists():
+                subprocess.run([str(refresh_bin)], check=False)
+        print("CPU/power low-power Wi-Fi list:", load_cfg().get("low_power_ssids", []))
         evaluate_and_apply(verbose=True)
         return 0
 
@@ -219,10 +625,24 @@ def main() -> int:
         ac = is_on_ac()
         ssid = get_active_ssid()
         cur = get_turbo_enabled()
-        print(f"Turbo:  {'ON' if cur else 'OFF' if cur is False else 'Unknown'}")
-        print(f"Power:  {'AC' if ac else 'Battery'}")
-        print(f"Wi-Fi:  {ssid or 'None'}")
-        print(f"CPU Turbo-OFF SSIDs: {cfg.get('low_power_ssids', [])}")
+        profile = "unknown"
+        if shutil.which("powerprofilesctl"):
+            try:
+                profile = subprocess.check_output(["powerprofilesctl", "get"], stderr=subprocess.DEVNULL, text=True).strip()
+            except Exception:
+                pass
+        min_perf = MIN_PERF_PCT_PATH.read_text().strip() if MIN_PERF_PCT_PATH.exists() else "n/a"
+        epp_p = Path("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")
+        epp = epp_p.read_text().strip() if epp_p.exists() else "n/a"
+        aspm = PCIE_ASPM_PATH.read_text().strip() if PCIE_ASPM_PATH.exists() else "n/a"
+        lm = LAPTOP_MODE_PATH.read_text().strip() if LAPTOP_MODE_PATH.exists() else "n/a"
+        print(f"Power:         {'AC' if ac else 'Battery'}")
+        print(f"Wi-Fi:         {ssid or 'None'}")
+        print(f"Profile / EPP: {profile} / {epp}")
+        print(f"Turbo / Floor: {'ON' if cur else 'OFF' if cur is False else 'Unknown'} / min_perf_pct={min_perf}")
+        print(f"ASPM / Laptop: {aspm} / vm.laptop_mode={lm}")
+        print(f"CPU/Power Low-Power SSIDs: {cfg.get('low_power_ssids', [])}")
+        print(f"Saved Restore State: {load_state()}")
         return 0
 
     if args.watch:

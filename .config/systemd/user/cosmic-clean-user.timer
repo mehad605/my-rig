@@ -1,9 +1,9 @@
 [Unit]
-Description=Run Safe Weekly User Cache & Clutter Cleaner
+Description=Run Safe Daily User Cache & Clutter Cleaner
 
 [Timer]
-OnCalendar=weekly
-RandomizedDelaySec=30m
+OnCalendar=daily
+RandomizedDelaySec=20m
 Persistent=true
 
 [Install]
