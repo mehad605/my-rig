@@ -373,10 +373,7 @@ def call_gemini_multimodal(
     parts = [{"text": REFINE_PROMPT.format(text=text)}] + extra_parts
     body = json.dumps({
         "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "thinkingConfig": {"thinkingBudget": 0},
-        },
+        "generationConfig": {"temperature": 0.1},
     }).encode("utf-8")
     conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=30)
     if conn_holder is not None:
