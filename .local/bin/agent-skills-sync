@@ -75,6 +75,8 @@ AGENT_RULE_TARGETS=(
   "$HOME/.codex/AGENTS.md"
   "$HOME/.gemini/GEMINI.md"
   "$HOME/.config/opencode/AGENTS.md"
+  "$HOME/.pi/agent/AGENTS.md"
+  "$HOME/.copilot/copilot-instructions.md"
 )
 
 # ---------------------------------------------------------------------------
