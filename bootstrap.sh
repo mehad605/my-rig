@@ -352,7 +352,7 @@ step_sys_services() {
   fi
   if command -v envycontrol >/dev/null 2>&1 && lspci | grep -qi nvidia; then
     sudo systemctl disable --now nvidia-persistenced.service nvidia-powerd.service 2>/dev/null || true
-    sudo systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service 2>/dev/null || true
+    sudo systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service nvidia-suspend-then-hibernate.service 2>/dev/null || true
   fi
 }
 

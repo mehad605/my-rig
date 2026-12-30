@@ -57,7 +57,19 @@ fi
 systemctl daemon-reload
 systemctl restart powertop.service 2>/dev/null || true
 if lspci 2>/dev/null | grep -qi nvidia; then
-  systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service 2>/dev/null || true
+  systemctl enable nvidia-suspend.service nvidia-resume.service nvidia-hibernate.service nvidia-suspend-then-hibernate.service 2>/dev/null || true
+  # On hybrid Intel/AMD + NVIDIA laptops, keep NVIDIA out of initramfs so
+  # systemd-hibernate-resume doesn't hit nv_pmops_freeze() error -5 on wake.
+  if lspci 2>/dev/null | grep -iE 'vga.*(intel|amd|ati)' >/dev/null 2>&1 \
+     && [ -d /etc/mkinitcpio.conf.d ] && command -v mkinitcpio >/dev/null 2>&1; then
+    MK_SRC="$ETC_SRC/mkinitcpio.conf.d/99-hibernate-no-early-nvidia.conf"
+    MK_DST="/etc/mkinitcpio.conf.d/99-hibernate-no-early-nvidia.conf"
+    if [ -f "$MK_SRC" ] && { [ ! -f "$MK_DST" ] || ! cmp -s "$MK_SRC" "$MK_DST"; }; then
+      install -Dm644 "$MK_SRC" "$MK_DST"
+      echo "==> Rebuilding initramfs (removing early NVIDIA so hibernate resume works cleanly)"
+      mkinitcpio -P
+    fi
+  fi
 fi
 
 # Only configure Btrfs swapfile + GRUB resume on laptops/systems with Btrfs + GRUB

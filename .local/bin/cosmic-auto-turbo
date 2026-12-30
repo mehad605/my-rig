@@ -445,7 +445,6 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
     set_turbo(turbo, verbose=verbose)
     write_sysfs_if_writable(MIN_PERF_PCT_PATH, min_perf, "min_perf_pct", verbose=verbose)
     write_sysfs_if_writable(HWP_BOOST_PATH, hwp_boost, "hwp_dynamic_boost", verbose=verbose)
-    write_sysfs_if_writable(PCIE_ASPM_PATH, aspm, "pcie_aspm", verbose=verbose)
     write_sysfs_if_writable(AUDIO_POWER_SAVE_PATH, audio_ps, "snd_hda_intel.power_save", verbose=verbose)
     apply_battery_extras(on_battery=(mode == "battery"), cfg=cfg, verbose=verbose)
 
