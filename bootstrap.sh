@@ -275,6 +275,7 @@ step_stow() {
     "$DOT/.local/bin/system-explain" \
     "$DOT/.local/bin/add-wifi" \
     "$DOT/.local/bin/add-wifi-cpu" \
+    "$DOT/.local/bin/agent-skills-sync" \
     "$DOT/.local/bin/handy" \
     "$DOT/.local/bin/handy-lang" \
     "$DOT/.local/bin/handy-paste" \
@@ -292,6 +293,11 @@ step_stow() {
 
   mapfile -t sargs < <(stow_cmd_args)
   (cd "$DOT" && stow "${sargs[@]}")
+  if [ -x "$HOME/.local/bin/agent-skills-sync" ]; then
+    DOT="$DOT" "$HOME/.local/bin/agent-skills-sync"
+  elif [ -x "$DOT/.local/bin/agent-skills-sync" ]; then
+    DOT="$DOT" "$DOT/.local/bin/agent-skills-sync"
+  fi
 }
 
 get_drifted_etc_files() {
@@ -423,6 +429,12 @@ run_drift_mode() {
     stow_drift=1
   fi
 
+  # 3b. Global AI agent skills & rules symlink check
+  local skills_drift=0
+  if [ -x "$DOT/.local/bin/agent-skills-sync" ]; then
+    DOT="$DOT" "$DOT/.local/bin/agent-skills-sync" --check >/dev/null 2>&1 || skills_drift=1
+  fi
+
   # 4. Stopped/disabled services
   local stopped_sys=()
   while IFS= read -r u; do
@@ -448,7 +460,7 @@ run_drift_mode() {
   fi
   [ -f "$HOME/.config/brave-flags.conf" ] || missing_assets+=("brave-flags.conf")
 
-  local total_drift=$(( ${#missing_pkgs[@]} + ${#drifted_etc[@]} + stow_drift + ${#stopped_sys[@]} + ${#stopped_user[@]} + ${#missing_assets[@]} ))
+  local total_drift=$(( ${#missing_pkgs[@]} + ${#drifted_etc[@]} + stow_drift + skills_drift + ${#stopped_sys[@]} + ${#stopped_user[@]} + ${#missing_assets[@]} ))
 
   if [ "$total_drift" -eq 0 ]; then
     echo "✓ Already up to date — no apps uninstalled and no configs changed. Nothing to do."
@@ -460,6 +472,7 @@ run_drift_mode() {
   [ ${#missing_pkgs[@]} -gt 0 ]   && echo "  • Missing apps (${#missing_pkgs[@]}): ${missing_pkgs[*]}"
   [ ${#drifted_etc[@]} -gt 0 ]    && echo "  • Modified/missing /etc/ configs (${#drifted_etc[@]}): ${drifted_etc[*]}"
   [ "$stow_drift" -eq 1 ]         && echo "  • Home symlink drift detected (GNU Stow)"
+  [ "$skills_drift" -eq 1 ]       && echo "  • AI agent skills/rules symlink drift detected"
   [ ${#stopped_sys[@]} -gt 0 ]    && echo "  • Stopped system services (${#stopped_sys[@]}): ${stopped_sys[*]}"
   [ ${#stopped_user[@]} -gt 0 ]   && echo "  • Stopped user services (${#stopped_user[@]}): ${stopped_user[*]}"
   [ ${#missing_assets[@]} -gt 0 ] && echo "  • Missing assets (${#missing_assets[@]}): ${missing_assets[*]}"
@@ -486,6 +499,10 @@ run_drift_mode() {
   if [ "$stow_drift" -eq 1 ]; then
     if confirm_action "Re-link drifted home symlinks via GNU Stow?"; then
       step_stow
+    fi
+  elif [ "$skills_drift" -eq 1 ]; then
+    if confirm_action "Re-sync global AI agent skills & rules symlinks?"; then
+      DOT="$DOT" "$DOT/.local/bin/agent-skills-sync"
     fi
   fi
 
