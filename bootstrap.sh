@@ -294,9 +294,9 @@ step_stow() {
   mapfile -t sargs < <(stow_cmd_args)
   (cd "$DOT" && stow "${sargs[@]}")
   if [ -x "$HOME/.local/bin/agent-skills-sync" ]; then
-    DOT="$DOT" "$HOME/.local/bin/agent-skills-sync"
+    DOT="$DOT" "$HOME/.local/bin/agent-skills-sync" --install
   elif [ -x "$DOT/.local/bin/agent-skills-sync" ]; then
-    DOT="$DOT" "$DOT/.local/bin/agent-skills-sync"
+    DOT="$DOT" "$DOT/.local/bin/agent-skills-sync" --install
   fi
 }
 
@@ -501,8 +501,8 @@ run_drift_mode() {
       step_stow
     fi
   elif [ "$skills_drift" -eq 1 ]; then
-    if confirm_action "Re-sync global AI agent skills & rules symlinks?"; then
-      DOT="$DOT" "$DOT/.local/bin/agent-skills-sync"
+    if confirm_action "Install/re-sync global AI agent skills & rules?"; then
+      DOT="$DOT" "$DOT/.local/bin/agent-skills-sync" --install
     fi
   fi
 

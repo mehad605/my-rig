@@ -1,38 +1,31 @@
 #!/usr/bin/env bash
 # =============================================================================
-# agent-skills-sync — Sync canonical skills & global rules to all AI agents
+# agent-skills-sync — Manage upstream (npx skills) & local AI agent skills
 #
-# Canonical sources (stowed from ~/my-rig):
-#   Skills: $HOME/.agents/skills/<skill>/   (contains SKILL.md)
-#   Rules:  $HOME/.config/agent-rules/GLOBAL_RULES.md
-#
-# Targets:
-#   Skills dirs:
-#     ~/.claude/skills
-#     ~/.codex/skills
-#     ~/.gemini/antigravity-cli/skills
-#     ~/.gemini/config/skills
-#     ~/.config/opencode/skills
-#     ~/.pi/agent/skills
-#   Global rules files:
-#     ~/.claude/CLAUDE.md
-#     ~/.codex/AGENTS.md
-#     ~/.gemini/GEMINI.md
-#     ~/.config/opencode/AGENTS.md
+# Architecture:
+#   - Upstream skills live in ~/.agents/skills/ (managed & updated via npx skills)
+#   - Manifest of upstream packages lives in ~/.config/agent-skills/manifest.json
+#   - Custom local skills live in ~/.config/agent-skills/local/<skill>/
+#     and are symlinked into ~/.agents/skills/<skill>
+#   - Global rules live in ~/.config/agent-rules/GLOBAL_RULES.md
 #
 # Usage:
-#   agent-skills-sync          # Create/update symlinks and prune dangling links
-#   agent-skills-sync --check  # Read-only drift check (exit 1 if drifted)
+#   agent-skills-sync            # Link local skills, all agent dirs & rule files
+#   agent-skills-sync --install  # Install missing/untracked manifest skills via npx skills, then link
+#   agent-skills-sync --update   # Run `npx skills update -g -y`, then re-link
+#   agent-skills-sync --check    # Read-only drift check (exit 1 if drifted)
 # =============================================================================
 
 set -euo pipefail
 
-CHECK_ONLY=0
+MODE="sync"
 case "${1:-}" in
-  --check) CHECK_ONLY=1 ;;
-  "") ;;
+  "")        MODE="sync" ;;
+  --install) MODE="install" ;;
+  --update)  MODE="update" ;;
+  --check)   MODE="check" ;;
   -h|--help)
-    sed -n '2,25p' "$0"
+    sed -n '2,17p' "$0"
     exit 0
     ;;
   *)
@@ -42,11 +35,19 @@ case "${1:-}" in
 esac
 
 DOT="${DOT:-$HOME/my-rig}"
-# Prefer stowed $HOME path; fall back to $DOT during pre-stow checks
-if [ -d "$HOME/.agents/skills" ]; then
-  SKILLS_SRC="$HOME/.agents/skills"
+SKILLS_HOME="$HOME/.agents/skills"
+LOCK_FILE="$HOME/.agents/.skill-lock.json"
+
+if [ -f "$HOME/.config/agent-skills/manifest.json" ]; then
+  MANIFEST="$HOME/.config/agent-skills/manifest.json"
 else
-  SKILLS_SRC="$DOT/.agents/skills"
+  MANIFEST="$DOT/.config/agent-skills/manifest.json"
+fi
+
+if [ -d "$HOME/.config/agent-skills/local" ]; then
+  LOCAL_SRC="$HOME/.config/agent-skills/local"
+else
+  LOCAL_SRC="$DOT/.config/agent-skills/local"
 fi
 
 if [ -f "$HOME/.config/agent-rules/GLOBAL_RULES.md" ]; then
@@ -55,9 +56,9 @@ else
   RULES_SRC="$DOT/.config/agent-rules/GLOBAL_RULES.md"
 fi
 
-CANON_SKILLS_TARGET="$HOME/.agents/skills"
 CANON_RULES_TARGET="$HOME/.config/agent-rules/GLOBAL_RULES.md"
 
+# Cover modern & legacy global skill dirs for every configured agent
 AGENT_SKILL_DIRS=(
   "$HOME/.claude/skills"
   "$HOME/.codex/skills"
@@ -65,6 +66,8 @@ AGENT_SKILL_DIRS=(
   "$HOME/.gemini/config/skills"
   "$HOME/.config/opencode/skills"
   "$HOME/.pi/agent/skills"
+  "$HOME/.cline/skills"
+  "$HOME/.copilot/skills"
 )
 
 AGENT_RULE_TARGETS=(
@@ -74,22 +77,153 @@ AGENT_RULE_TARGETS=(
   "$HOME/.config/opencode/AGENTS.md"
 )
 
-if [ ! -d "$SKILLS_SRC" ]; then
-  echo "  [error] Skills source directory not found: $SKILLS_SRC" >&2
-  exit 1
+# ---------------------------------------------------------------------------
+# Helpers for manifest & lockfile inspection (Python stdlib)
+# ---------------------------------------------------------------------------
+manifest_missing_packages() {
+  python3 - "$MANIFEST" "$SKILLS_HOME" "$LOCK_FILE" <<'PY'
+import json, sys
+from pathlib import Path
+
+manifest_p, skills_dir, lock_p = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+if not manifest_p.exists():
+    sys.exit(0)
+manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+agents = manifest.get("agents", [])
+locked = {}
+if lock_p.exists():
+    try:
+        locked = json.loads(lock_p.read_text(encoding="utf-8")).get("skills", {})
+    except Exception:
+        locked = {}
+
+for pkg in manifest.get("packages", []):
+    src = pkg["source"]
+    skills = pkg.get("skills", [])
+    missing = [
+        s for s in skills
+        if not (skills_dir / s / "SKILL.md").is_file() or s not in locked
+    ]
+    if missing:
+        print(json.dumps({"source": src, "skills": missing, "agents": agents}))
+PY
+}
+
+# ---------------------------------------------------------------------------
+# --install: install any missing or untracked upstream skills via npx skills
+# ---------------------------------------------------------------------------
+if [ "$MODE" = "install" ]; then
+  if [ -f "$MANIFEST" ]; then
+    mapfile -t missing_specs < <(manifest_missing_packages)
+    if [ "${#missing_specs[@]}" -gt 0 ]; then
+      if command -v npx >/dev/null 2>&1; then
+        mkdir -p "$SKILLS_HOME"
+        for spec in "${missing_specs[@]}"; do
+          mapfile -t cmd_args < <(python3 - "$spec" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+print(d["source"])
+for s in d["skills"]:
+    print("-s")
+    print(s)
+for a in d["agents"]:
+    print("-a")
+    print(a)
+PY
+)
+          echo "  [npx skills] installing: ${cmd_args[0]} (${spec})"
+          npx --yes skills add "${cmd_args[@]}" -g -y --no-telemetry || echo "  [warn] failed to install ${cmd_args[0]}"
+        done
+      else
+        echo "  [warn] npx not found; skipping upstream skills install from $MANIFEST"
+      fi
+    fi
+  fi
 fi
+
+# ---------------------------------------------------------------------------
+# --update: update all tracked upstream skills via npx skills
+# ---------------------------------------------------------------------------
+if [ "$MODE" = "update" ]; then
+  if command -v npx >/dev/null 2>&1; then
+    echo "  [npx skills] updating global skills..."
+    npx --yes skills update -g -y --no-telemetry
+  else
+    echo "  [error] npx not found; cannot update upstream skills." >&2
+    exit 1
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Sync / Check passes
+# ---------------------------------------------------------------------------
+CHECK_ONLY=0
+[ "$MODE" = "check" ] && CHECK_ONLY=1
 
 drift=0
 actions=0
 
-# Collect canonical skill names (dirs with SKILL.md)
+# 1. Check upstream manifest skills are present and tracked in .skill-lock.json
+if [ -f "$MANIFEST" ]; then
+  mapfile -t missing_specs < <(manifest_missing_packages)
+  if [ "${#missing_specs[@]}" -gt 0 ]; then
+    if [ "$CHECK_ONLY" -eq 1 ]; then
+      for spec in "${missing_specs[@]}"; do
+        echo "  [drift] upstream skill missing/untracked: $spec"
+      done
+      drift=1
+    fi
+  fi
+fi
+
+# 2. Link custom local skills from ~/.config/agent-skills/local/<name> -> ~/.agents/skills/<name>
+if [ "$CHECK_ONLY" -eq 0 ]; then
+  mkdir -p "$SKILLS_HOME"
+fi
+
+if [ -d "$LOCAL_SRC" ]; then
+  for d in "$LOCAL_SRC"/*; do
+    [ -d "$d" ] && [ -f "$d/SKILL.md" ] || continue
+    name="$(basename "$d")"
+    dst="$SKILLS_HOME/$name"
+    want="$d"
+    if [ -L "$dst" ]; then
+      cur="$(readlink "$dst")"
+      if [ "$cur" = "$want" ]; then
+        continue
+      fi
+      if [ "$CHECK_ONLY" -eq 1 ]; then
+        echo "  [drift] local skill link mismatch: $dst -> $cur (want $want)"
+        drift=1
+      else
+        ln -sfn "$want" "$dst"
+        actions=$((actions + 1))
+      fi
+    elif [ -e "$dst" ]; then
+      echo "  [warn] real file/dir blocks local skill link (skipped): $dst"
+      drift=1
+    else
+      if [ "$CHECK_ONLY" -eq 1 ]; then
+        echo "  [drift] missing local skill link: $dst -> $want"
+        drift=1
+      else
+        ln -s "$want" "$dst"
+        actions=$((actions + 1))
+      fi
+    fi
+  done
+fi
+
+# Collect all active skill names in ~/.agents/skills/ (upstream + local)
 mapfile -t skill_names < <(
-  for d in "$SKILLS_SRC"/*; do
-    [ -d "$d" ] && [ -f "$d/SKILL.md" ] && basename "$d"
-  done | sort
+  if [ -d "$SKILLS_HOME" ]; then
+    for d in "$SKILLS_HOME"/*; do
+      [ -e "$d" ] && [ -f "$d/SKILL.md" ] && basename "$d"
+    done | sort
+  fi
 )
 
-# 1. Sync skill symlinks into every agent skills directory
+# 3. Symlink every active skill into every agent's skill directory & prune dangling links
 for dir in "${AGENT_SKILL_DIRS[@]}"; do
   if [ "$CHECK_ONLY" -eq 0 ]; then
     mkdir -p "$dir"
@@ -99,14 +233,19 @@ for dir in "${AGENT_SKILL_DIRS[@]}"; do
     continue
   fi
 
-  # Link every canonical skill
   for name in "${skill_names[@]}"; do
     dst="$dir/$name"
-    want="$CANON_SKILLS_TARGET/$name"
+    want="$SKILLS_HOME/$name"
     if [ -L "$dst" ]; then
       cur="$(readlink "$dst")"
       if [ "$cur" = "$want" ]; then
         continue
+      fi
+      # Also accept relative symlinks created by npx skills if they resolve to the exact same path
+      if [ "$cur" = "../../.agents/skills/$name" ] || [ "$cur" = "../../../.agents/skills/$name" ]; then
+        if [ "$(realpath -m "$dst")" = "$(realpath -m "$want")" ]; then
+          continue
+        fi
       fi
       if [ "$CHECK_ONLY" -eq 1 ]; then
         echo "  [drift] symlink mismatch: $dst -> $cur (want $want)"
@@ -129,12 +268,12 @@ for dir in "${AGENT_SKILL_DIRS[@]}"; do
     fi
   done
 
-  # Prune dangling symlinks pointing into $HOME/.agents/skills/
+  # Prune dangling symlinks pointing into ~/.agents/skills/ or ~/.config/agent-skills/local/
   for entry in "$dir"/*; do
     [ -L "$entry" ] || continue
     cur="$(readlink "$entry")"
     case "$cur" in
-      "$CANON_SKILLS_TARGET"/*)
+      "$SKILLS_HOME"/*|*".agents/skills/"*|"$HOME/.config/agent-skills/local/"*)
         if [ ! -e "$entry" ]; then
           if [ "$CHECK_ONLY" -eq 1 ]; then
             echo "  [drift] dangling skill link: $entry -> $cur"
@@ -149,7 +288,7 @@ for dir in "${AGENT_SKILL_DIRS[@]}"; do
   done
 done
 
-# 2. Sync global rules symlinks
+# 4. Sync global rules symlinks
 if [ -f "$RULES_SRC" ]; then
   for dst in "${AGENT_RULE_TARGETS[@]}"; do
     parent="$(dirname "$dst")"
