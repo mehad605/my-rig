@@ -20,13 +20,16 @@ Modes:
        * Restores brightness, keyboard backlight, Motrix, localsearch-3, Bluetooth
        * Calls handy-power-sync -> Handy enabled in CPU-only single-pass mode (0W dGPU)
        * (cosmic-auto-refresh handles 60 Hz automatically)
-  3. AC + Non-Home Wi-Fi (Office / Institution) -> max performance:
-       * Intel Turbo ON (no_turbo=0), min_perf_pct=50 (if writable)
-       * powerprofilesctl = performance (platform_profile=performance + EPP=performance)
-       * pcie_aspm = default (if writable)
-       * Restores brightness, keyboard backlight, Motrix, localsearch-3, Bluetooth
-       * Calls handy-power-sync -> Handy enabled in GPU Vulkan turbo mode
-       * (cosmic-auto-refresh handles 144 Hz automatically)
+  3. AC + Non-Home Wi-Fi (Office / Institution):
+       * Default (`ac_quiet_mode: true`) -> quiet, snappy performance (keeps noisy fan off/low):
+         - Intel Turbo OFF (no_turbo=1 -> 2.50 GHz cap, avoids 50-78W heat spikes)
+         - powerprofilesctl = power-saver (ASUS LowPower / Silent EC fan curve)
+         - EPP = balance_performance (snappy ramp 800 MHz <-> 2.50 GHz), min_perf_pct=18, hwp_dynamic_boost=0
+       * Full Turbo (`ac_quiet_mode: false`) -> max performance:
+         - Intel Turbo ON (no_turbo=0), min_perf_pct=50, hwp_dynamic_boost=1
+         - powerprofilesctl = performance (platform_profile=performance + EPP=performance)
+       * Both modes: pcie_aspm = default, restores brightness/kbd/Motrix/localsearch/BT,
+         Handy GPU Vulkan mode, 144 Hz via cosmic-auto-refresh.
 """
 
 import argparse
@@ -60,6 +63,7 @@ def load_cfg() -> dict:
     defaults = {
         "low_power_ssids": [],
         "battery_brightness_pct": 40,
+        "ac_quiet_mode": True,
     }
     try:
         if CONFIG_PATH.exists():
@@ -167,15 +171,15 @@ def set_turbo(enabled: bool, verbose: bool = False) -> bool:
         return False
 
 
-def set_power_profile(profile: str, verbose: bool = False) -> None:
+def set_power_profile(profile: str, verbose: bool = False) -> bool:
     if not shutil.which("powerprofilesctl"):
-        return
+        return False
     try:
         cur = subprocess.check_output(
             ["powerprofilesctl", "get"], stderr=subprocess.DEVNULL, text=True
         ).strip()
         if cur == profile:
-            return
+            return False
         subprocess.run(
             ["powerprofilesctl", "set", profile],
             stdout=subprocess.DEVNULL,
@@ -184,8 +188,9 @@ def set_power_profile(profile: str, verbose: bool = False) -> None:
         )
         if verbose:
             print(f"Power profile -> {profile} (was {cur})")
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _find_graphical_session_id() -> Optional[str]:
@@ -426,6 +431,16 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
         aspm = "powersave"
         audio_ps = "1"
         reason = f"on AC + home low-power Wi-Fi ({ssid})"
+    elif cfg.get("ac_quiet_mode", True):
+        mode = "office-ac-quiet"
+        turbo = False
+        profile = "power-saver"
+        epp = "balance_performance"
+        min_perf = "18"
+        hwp_boost = "0"
+        aspm = "default"
+        audio_ps = "0"
+        reason = f"on AC + quiet performance ({ssid or 'none'})"
     else:
         mode = "office-ac"
         turbo = True
@@ -440,7 +455,10 @@ def evaluate_and_apply(verbose: bool = False) -> bool:
     if verbose:
         print(f"Power Policy -> {mode} ({reason})")
 
-    set_power_profile(profile, verbose=verbose)
+    profile_changed = set_power_profile(profile, verbose=verbose)
+    if profile_changed:
+        # Let asusd's platform_profile_linked_epp finish before we apply custom EPP
+        time.sleep(0.3)
     set_epp_all(epp, verbose=verbose)
     set_turbo(turbo, verbose=verbose)
     write_sysfs_if_writable(MIN_PERF_PCT_PATH, min_perf, "min_perf_pct", verbose=verbose)
@@ -567,7 +585,8 @@ def main() -> int:
     parser.add_argument("--add-home-both", metavar="SSID", help="Add a Wi-Fi SSID to BOTH CPU/power & 60 Hz refresh lists")
     parser.add_argument("--remove-home", metavar="SSID", help="Remove a Wi-Fi SSID from CPU/power low-power list")
     parser.add_argument("--remove-home-both", metavar="SSID", help="Remove a Wi-Fi SSID from BOTH CPU/power & 60 Hz refresh lists")
-    parser.add_argument("--force", choices=("on", "off"), help="Manually force Turbo ON or OFF")
+    parser.add_argument("--force", choices=("on", "off"), help="Manually force Turbo ON (balanced) or OFF (quiet)")
+    parser.add_argument("--ac-quiet", choices=("on", "off"), help="Persist quiet-performance AC mode (Turbo OFF + Silent fan curve)")
     args = parser.parse_args()
 
     cfg = load_cfg()
@@ -616,8 +635,36 @@ def main() -> int:
         evaluate_and_apply(verbose=True)
         return 0
 
+    if args.ac_quiet:
+        quiet_on = args.ac_quiet == "on"
+        cfg["ac_quiet_mode"] = quiet_on
+        save_cfg(cfg)
+        if shutil.which("asusctl"):
+            target_ac_prof = "LowPower" if quiet_on else "Performance"
+            subprocess.run(
+                ["asusctl", "profile", "set", "-a", target_ac_prof],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        print(f"AC Quiet Mode -> {'ON (Turbo OFF + Silent fan curve)' if quiet_on else 'OFF (Full Turbo + Performance fan curve)'}")
+        evaluate_and_apply(verbose=True)
+        return 0
+
     if args.force:
-        set_turbo(args.force == "on", verbose=True)
+        if args.force == "on":
+            if set_power_profile("balanced", verbose=True):
+                time.sleep(0.3)
+            set_epp_all("balance_performance", verbose=True)
+            set_turbo(True, verbose=True)
+            write_sysfs_if_writable(HWP_BOOST_PATH, "1", "hwp_dynamic_boost", verbose=True)
+        else:
+            if set_power_profile("power-saver", verbose=True):
+                time.sleep(0.3)
+            set_epp_all("balance_performance" if is_on_ac() else "power", verbose=True)
+            set_turbo(False, verbose=True)
+            write_sysfs_if_writable(MIN_PERF_PCT_PATH, "18", "min_perf_pct", verbose=True)
+            write_sysfs_if_writable(HWP_BOOST_PATH, "0", "hwp_dynamic_boost", verbose=True)
         return 0
 
     if args.status:
@@ -635,8 +682,10 @@ def main() -> int:
         epp = epp_p.read_text().strip() if epp_p.exists() else "n/a"
         aspm = PCIE_ASPM_PATH.read_text().strip() if PCIE_ASPM_PATH.exists() else "n/a"
         audio_ps = AUDIO_POWER_SAVE_PATH.read_text().strip() if AUDIO_POWER_SAVE_PATH.exists() else "n/a"
+        ac_quiet = cfg.get("ac_quiet_mode", True)
         print(f"Power:         {'AC' if ac else 'Battery'}")
         print(f"Wi-Fi:         {ssid or 'None'}")
+        print(f"AC Quiet Mode: {'ON (Turbo OFF + Silent fan + balance_performance EPP)' if ac_quiet else 'OFF (Full AC Turbo)'}")
         print(f"Profile / EPP: {profile} / {epp}")
         print(f"Turbo / Floor: {'ON' if cur else 'OFF' if cur is False else 'Unknown'} / min_perf_pct={min_perf}")
         print(f"ASPM / Audio:  {aspm} / snd_hda_intel.power_save={audio_ps}")
