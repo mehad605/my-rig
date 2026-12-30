@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Dual-boot NTFS safety hook for systemd hibernate / suspend-then-hibernate.
+# Installed to: /usr/lib/systemd/system-sleep/dualboot-ntfs-hibernate
+#
+# - On pre (hibernate | suspend-then-hibernate):
+#     1. Gracefully stops user Syncthing instances (if running) so NTFS isn't locked.
+#     2. Runs `sync` and attempts clean `umount` on every mounted NTFS partition.
+#     3. If a mount is still busy, politely sends SIGTERM via `fuser` ONLY to non-critical
+#        processes (never kills cosmic-*, systemd, t3code, or agy; never uses lazy/force umount!).
+#     4. Records successfully unmounted paths in /run/dualboot-ntfs-hibernate/.
+# - On post (hibernate | suspend-then-hibernate):
+#     1. Remounts every recorded mountpoint cleanly via `mount <path>` (from /etc/fstab).
+#     2. Restarts Syncthing for any user whose instance this hook stopped.
+#
+# NOTE: On dual-boot Windows, still disable Windows Fast Startup so Windows cleanly
+#       releases NTFS partitions when shutting down.
+set -uo pipefail
+
+PHASE="${1:-}"
+ACTION="${2:-}"
+STATE_DIR="/run/dualboot-ntfs-hibernate"
+PROTECTED_RE='^(systemd|init|cosmic-|t3code|agy|sshd|dbus|polkitd|NetworkManager|pipewire|wireplumber)'
+
+case "$ACTION" in
+  hibernate|suspend-then-hibernate) ;;
+  *) exit 0 ;;
+esac
+
+log() {
+  logger -t dualboot-ntfs-hibernate "$*"
+}
+
+is_protected_pid() {
+  local pid="$1"
+  local comm
+  comm="$(cat "/proc/$pid/comm" 2>/dev/null || echo "")"
+  [[ -z "$comm" ]] && return 0
+  [[ "$comm" =~ $PROTECTED_RE ]] && return 0
+  return 1
+}
+
+try_polite_unmount() {
+  local mp="$1"
+  if umount "$mp" 2>/dev/null; then
+    return 0
+  fi
+  # Collect non-critical PIDs locking the mountpoint and send polite SIGTERM
+  if command -v fuser >/dev/null 2>&1; then
+    local pids pid any_sent=0
+    pids="$(fuser -m "$mp" 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -u || true)"
+    for pid in $pids; do
+      if is_protected_pid "$pid"; then
+        log "Skipping protected PID $pid ($(cat "/proc/$pid/comm" 2>/dev/null)) on $mp"
+        continue
+      fi
+      kill -TERM "$pid" 2>/dev/null && any_sent=1 && log "Sent SIGTERM to PID $pid ($(cat "/proc/$pid/comm" 2>/dev/null)) locking $mp"
+    done
+    if [ "$any_sent" -eq 1 ]; then
+      sleep 1.5
+      sync
+      umount "$mp" 2>/dev/null && return 0
+    fi
+  fi
+  return 1
+}
+
+if [ "$PHASE" = "pre" ]; then
+  mkdir -p "$STATE_DIR"
+  rm -f "$STATE_DIR/mounts" "$STATE_DIR/syncthing-users"
+
+  # 1. Gracefully stop Syncthing for active users (prevents DB corruption + unlocks NTFS)
+  for uid_dir in /run/user/[0-9]*; do
+    [ -d "$uid_dir" ] || continue
+    uid="$(basename "$uid_dir")"
+    user="$(id -nu "$uid" 2>/dev/null || true)"
+    [ -n "$user" ] || continue
+    if runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user is-active --quiet syncthing.service 2>/dev/null; then
+      runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user stop syncthing.service 2>/dev/null || true
+      echo "$uid:$user" >> "$STATE_DIR/syncthing-users"
+      log "Stopped syncthing.service for $user before $ACTION"
+    fi
+  done
+
+  sync
+
+  # 2. Cleanly unmount every mounted NTFS partition listed in /etc/fstab (or active ntfs/ntfs3)
+  mapfile -t ntfs_mounts < <(findmnt -rn -t ntfs3,ntfs,fuseblk -o TARGET 2>/dev/null || true)
+  for mp in "${ntfs_mounts[@]}"; do
+    [ -n "$mp" ] || continue
+    if try_polite_unmount "$mp"; then
+      echo "$mp" >> "$STATE_DIR/mounts"
+      log "Cleanly unmounted $mp before $ACTION"
+    else
+      log "WARNING: Could not cleanly unmount $mp (busy with protected/active files); leaving mounted — do NOT boot Windows while hibernated!"
+    fi
+  done
+  exit 0
+fi
+
+if [ "$PHASE" = "post" ]; then
+  if [ -f "$STATE_DIR/mounts" ]; then
+    while IFS= read -r mp; do
+      [ -n "$mp" ] || continue
+      if ! mountpoint -q "$mp" 2>/dev/null; then
+        mount "$mp" 2>/dev/null && log "Remounted $mp after $ACTION" || log "WARNING: Failed to remount $mp after $ACTION"
+      fi
+    done < "$STATE_DIR/mounts"
+  fi
+
+  if [ -f "$STATE_DIR/syncthing-users" ]; then
+    while IFS=: read -r uid user; do
+      [ -n "$uid" ] && [ -n "$user" ] || continue
+      runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user start syncthing.service 2>/dev/null || true
+      log "Restarted syncthing.service for $user after $ACTION"
+    done < "$STATE_DIR/syncthing-users"
+  fi
+
+  rm -rf "$STATE_DIR"
+  exit 0
+fi

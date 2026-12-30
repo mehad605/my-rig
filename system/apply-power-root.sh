@@ -34,6 +34,10 @@ if lspci 2>/dev/null | grep -qi nvidia; then
   install -Dm644 "$ETC_SRC/modprobe.d/nvidia.conf" /etc/modprobe.d/nvidia.conf
 fi
 install -Dm644 "$ETC_SRC/systemd/system/powertop.service" /etc/systemd/system/powertop.service
+SLEEP_HOOK_SRC="$SCRIPT_DIR/usr/lib/systemd/system-sleep/dualboot-ntfs-hibernate"
+if [ -f "$SLEEP_HOOK_SRC" ]; then
+  install -Dm755 "$SLEEP_HOOK_SRC" /usr/lib/systemd/system-sleep/dualboot-ntfs-hibernate
+fi
 for u in fstrim paccache snapper-cleanup plocate-updatedb; do
   if [ -f "$ETC_SRC/systemd/system/${u}.service.d/ac-only.conf" ]; then
     install -Dm644 "$ETC_SRC/systemd/system/${u}.service.d/ac-only.conf" "/etc/systemd/system/${u}.service.d/ac-only.conf"
